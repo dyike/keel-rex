@@ -37,12 +37,12 @@ type Scrollback struct {
 	maxBytes int // the most they may hold; 0 for no bound
 	evicted  int // lines dropped from the front since the start, for the cache
 
-	pending  []uv.Line // raw lines after the ring, oldest first
-	free     []uv.Line // packed raw lines, for Blank
-	packing  bool      // a goroutine is packing
-	inflight int       // lines at the front of pending being packed
-	skipped  int       // of those, how many were dropped meanwhile
-	epoch    int       // bumped by Clear, so a pack in flight is dropped
+	pending  []screenRow // raw lines after the ring, oldest first
+	free     []uv.Line   // packed raw lines, for Blank
+	packing  bool        // a goroutine is packing
+	inflight int         // lines at the front of pending being packed
+	skipped  int         // of those, how many were dropped meanwhile
+	epoch    int         // bumped by Clear, so a pack in flight is dropped
 
 	// chunk is the block that the text of the next lines goes into; only the
 	// packing goroutine touches it.
@@ -61,6 +61,13 @@ const maxPending = 1024
 // packBatch is how many lines wait before a goroutine starts packing them.
 const packBatch = 64
 
+// wrap is the number of columns continued on the next row by autowrap.
+// Zero ends a logical line. A wide glyph can wrap before the last column.
+type screenRow struct {
+	cells uv.Line
+	wrap  int
+}
+
 // packedLine is a line of cells without their per-cell overhead.
 type packedLine struct {
 	text   string
@@ -70,6 +77,7 @@ type packedLine struct {
 	extra  []styleEntry // styles not in the table
 	links  []uv.Link    // owned by this line, released when it is evicted
 	cells  int
+	wrap   int
 }
 
 // styleRun starts a run of cells sharing a style and link, up to the next
@@ -204,18 +212,26 @@ func NewScrollback(maxLines int) *Scrollback {
 // Push adds a copy of line to the scrollback buffer.
 // If the buffer is full, the oldest line is removed.
 func (s *Scrollback) Push(line uv.Line) {
-	if s == nil || s.maxLines <= 0 {
+	s.push(line, 0)
+}
+
+func (s *Scrollback) push(line uv.Line, wrap int) {
+	if s == nil {
 		return
 	}
 	cp := s.Blank(len(line))
 	copy(cp, line)
-	s.Adopt(cp)
+	s.adopt(cp, wrap)
 }
 
 // Adopt adds line itself to the scrollback buffer: the caller must not use it
 // again. If the buffer is full, the oldest line is removed.
 func (s *Scrollback) Adopt(line uv.Line) {
-	if s == nil || s.maxLines <= 0 {
+	s.adopt(line, 0)
+}
+
+func (s *Scrollback) adopt(line uv.Line, wrap int) {
+	if s == nil {
 		return
 	}
 	s.mu.Lock()
@@ -226,7 +242,7 @@ func (s *Scrollback) Adopt(line uv.Line) {
 		if s.n > 0 {
 			s.dropOldest()
 		} else if len(s.pending) > 0 {
-			s.pending[0] = nil
+			s.pending[0] = screenRow{}
 			s.pending = s.pending[1:]
 			s.evicted++
 			if s.skipped < s.inflight {
@@ -234,7 +250,7 @@ func (s *Scrollback) Adopt(line uv.Line) {
 			}
 		}
 	}
-	s.pending = append(s.pending, line)
+	s.pending = append(s.pending, screenRow{line, wrap})
 	// Start packing once a batch is waiting: a goroutine per line costs more
 	// than packing it. Lines short of a batch read the same raw.
 	if !s.packing && len(s.pending) >= packBatch {
@@ -275,7 +291,7 @@ func (s *Scrollback) work() {
 			s.mu.Unlock()
 			return
 		}
-		batch := append([]uv.Line(nil), s.pending[:min(len(s.pending), 64)]...)
+		batch := append([]screenRow(nil), s.pending[:min(len(s.pending), 64)]...)
 		epoch := s.epoch
 		s.inflight, s.skipped = len(batch), 0
 		s.mu.Unlock()
@@ -283,7 +299,7 @@ func (s *Scrollback) work() {
 		clear(packed)
 		packed = packed[:0]
 		for _, l := range batch {
-			packed = append(packed, s.pack(l))
+			packed = append(packed, s.pack(l.cells, l.wrap))
 		}
 
 		s.mu.Lock()
@@ -296,10 +312,10 @@ func (s *Scrollback) work() {
 				s.appendRing(p)
 			}
 			if len(s.free) < 64 {
-				for _, line := range batch {
-					clear(line)
+				for _, row := range batch[:min(len(batch), 64-len(s.free))] {
+					clear(row.cells)
+					s.free = append(s.free, row.cells)
 				}
-				s.free = append(s.free, batch[:min(len(batch), 64-len(s.free))]...)
 			}
 		}
 		s.inflight, s.skipped = 0, 0
@@ -388,14 +404,9 @@ func (s *Scrollback) normalize() {
 	s.ring, s.head = lines, 0
 }
 
-func (s *Scrollback) pack(line uv.Line) packedLine {
-	// Trim trailing empty cells, as wrapping and resizing expect.
-	last := len(line) - 1
-	for last >= 0 && blankCell(&line[last]) {
-		last--
-	}
-	line = line[:last+1]
-	p := packedLine{cells: len(line)}
+func (s *Scrollback) pack(line uv.Line, wrap int) packedLine {
+	line = trimmed(line)
+	p := packedLine{cells: len(line), wrap: wrap}
 	if len(line) == 0 {
 		return p
 	}
@@ -453,7 +464,11 @@ func trimmed(line uv.Line) uv.Line {
 	for last >= 0 && blankCell(&line[last]) {
 		last--
 	}
-	return line[:last+1]
+	if last < 0 {
+		return line[:0]
+	}
+	// Keep the placeholder cells of a final wide glyph.
+	return line[:min(len(line), last+max(1, line[last].Width))]
 }
 
 // chunkSize is the size of the blocks that hold the text of kept lines.
@@ -514,28 +529,37 @@ func (s *Scrollback) direct() (done func()) {
 	}
 	for len(s.pending) > 0 {
 		l := s.pending[0]
-		s.pending[0] = nil
+		s.pending[0] = screenRow{}
 		s.pending = s.pending[1:]
-		s.appendRing(s.pack(l))
+		s.appendRing(s.pack(l.cells, l.wrap))
 		if len(s.free) < 64 {
-			clear(l)
-			s.free = append(s.free, l)
+			clear(l.cells)
+			s.free = append(s.free, l.cells)
 		}
 	}
 	s.pending = s.pending[:0]
 	return s.mu.Unlock
 }
 
+// endLastLine disconnects history from screen when rows are inserted at the top.
+func (s *Scrollback) endLastLine() {
+	unlock := s.direct()
+	defer unlock()
+	if s.n > 0 {
+		s.at(s.n - 1).wrap = 0
+	}
+}
+
 // appendText adds a line of printable ASCII, a cell per byte in style and
 // link, packed straight from its bytes, which are copied. Called between
 // direct and its done.
-func (s *Scrollback) appendText(text []byte, style uv.Style, link uv.Link) {
+func (s *Scrollback) appendText(text []byte, style uv.Style, link uv.Link, wrap int) {
 	if plainStyle(&style) && len(link.URL)|len(link.Params) == 0 {
 		for len(text) > 0 && text[len(text)-1] == ' ' { // a plain space is an empty cell
 			text = text[:len(text)-1]
 		}
 	}
-	p := packedLine{cells: len(text)}
+	p := packedLine{cells: len(text), wrap: wrap}
 	if len(text) > 0 {
 		if cap(s.chunk)-len(s.chunk) < len(text) {
 			s.chunk = make([]byte, 0, max(chunkSize, len(text)))
@@ -552,8 +576,8 @@ func (s *Scrollback) appendText(text []byte, style uv.Style, link uv.Link) {
 
 // appendCells adds a line of cells, packed. Called between direct and its
 // done.
-func (s *Scrollback) appendCells(line uv.Line) {
-	s.appendRing(s.pack(line))
+func (s *Scrollback) appendCells(line uv.Line, wrap int) {
+	s.appendRing(s.pack(line, wrap))
 }
 
 func (s *Scrollback) at(index int) *packedLine {
@@ -595,16 +619,25 @@ func (s *Scrollback) State() (first, length, epoch int) {
 
 // AbsoluteLine returns a copy of a retained line by its stable row number.
 func (s *Scrollback) AbsoluteLine(row int) (uv.Line, bool) {
+	line, _, ok := s.AbsoluteRow(row)
+	return line, ok
+}
+
+// AbsoluteRow also returns how many columns continue onto the next row.
+func (s *Scrollback) AbsoluteRow(row int) (uv.Line, int, bool) {
 	if s == nil {
-		return nil, false
+		return nil, 0, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := row - s.evicted
 	if index < 0 || index >= s.n+len(s.pending) {
-		return nil, false
+		return nil, 0, false
 	}
-	return s.line(index), true
+	if index >= s.n {
+		return s.line(index), s.pending[index-s.n].wrap, true
+	}
+	return s.line(index), s.at(index).wrap, true
 }
 
 // MaxLines returns the maximum number of lines the scrollback buffer can hold.
@@ -658,7 +691,7 @@ func (s *Scrollback) line(index int) uv.Line {
 	case index < 0 || index >= s.n+len(s.pending):
 		return nil
 	case index >= s.n:
-		return append(uv.Line(nil), trimmed(s.pending[index-s.n])...)
+		return append(uv.Line(nil), trimmed(s.pending[index-s.n].cells)...)
 	}
 	p := s.at(index)
 	return p.unpack(make(uv.Line, 0, p.cells))
@@ -723,7 +756,7 @@ func (s *Scrollback) cellAt(x, y int) *uv.Cell {
 	}
 	if abs := s.evicted + y; s.cached != abs {
 		if y >= s.n { // not packed yet: read as if it were
-			s.cachedLine = append(s.cachedLine[:0], trimmed(s.pending[y-s.n])...)
+			s.cachedLine = append(s.cachedLine[:0], trimmed(s.pending[y-s.n].cells)...)
 		} else {
 			s.cachedLine = s.at(y).unpack(s.cachedLine[:0])
 		}

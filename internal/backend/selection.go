@@ -35,13 +35,16 @@ func (s *session) selectionText(sel Selection) (string, error) {
 	}
 	var out strings.Builder
 	for y := lo / f.Cols; y <= hi/f.Cols; y++ {
+		wrap := 0
 		var row uv.Line
 		if y < live {
 			var retained bool
-			row, retained = s.emu.Scrollback().AbsoluteLine(y)
+			row, wrap, retained = s.emu.Scrollback().AbsoluteRow(y)
 			if !retained {
 				return "", errors.New("selected output is no longer available")
 			}
+		} else {
+			wrap = s.emu.LineWrap(y - live)
 		}
 		var line strings.Builder
 		start, end := 0, f.Cols-1
@@ -50,6 +53,9 @@ func (s *session) selectionText(sel Selection) (string, error) {
 		}
 		if y == hi/f.Cols {
 			end = hi % f.Cols
+		}
+		if wrap > 0 {
+			end = min(end, wrap-1)
 		}
 		for x := start; x <= end; x++ {
 			var c *uv.Cell
@@ -68,10 +74,14 @@ func (s *session) selectionText(sel Selection) (string, error) {
 				}
 			}
 		}
-		if y > lo/f.Cols {
-			out.WriteByte('\n')
+		if wrap > 0 {
+			out.WriteString(line.String())
+		} else {
+			out.WriteString(strings.TrimRight(line.String(), " "))
+			if y < hi/f.Cols {
+				out.WriteByte('\n')
+			}
 		}
-		out.WriteString(strings.TrimRight(line.String(), " "))
 	}
 	return out.String(), nil
 }

@@ -24,15 +24,21 @@ func (e *Emulator) linefeed() {
 // index moves the cursor down one line, scrolling up if necessary. This
 // always resets the phantom state i.e. pending wrap state.
 func (e *Emulator) index() {
+	e.advanceLine(0)
+}
+
+func (e *Emulator) advanceLine(wrap int) {
 	x, y := e.scr.CursorPosition()
 	scroll := e.scr.ScrollRegion()
-	// XXX: Handle scrollback whenever we add it.
 	if y == scroll.Max.Y-1 && x >= scroll.Min.X && x < scroll.Max.X {
-		e.scr.ScrollUp(1)
+		e.scr.scrollUp(1, wrap)
 	} else if y < scroll.Max.Y-1 || !uv.Pos(x, y).In(scroll) {
 		e.scr.moveCursor(0, 1)
+		if e.scr.cur.Y != y && y >= 0 && y < e.scr.Height() {
+			e.scr.wrap[y] = wrap
+		}
 	}
-	e.atPhantom = false
+	e.scr.cur.wrapPending = false
 }
 
 // horizontalTabSet sets a horizontal tab stop at the current cursor position.

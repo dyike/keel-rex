@@ -19,7 +19,8 @@ type Cursor struct {
 
 	uv.Position
 
-	Style  CursorStyle
-	Steady bool // Not blinking
-	Hidden bool
+	Style       CursorStyle
+	Steady      bool // Not blinking
+	wrapPending bool // printing another character will start a new row
+	Hidden      bool
 }

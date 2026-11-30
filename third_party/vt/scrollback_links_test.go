@@ -18,7 +18,7 @@ func TestPackedLinksBelongToRetainedLines(t *testing.T) {
 		s.appendCells(uv.Line{
 			{Content: "x", Width: 1, Link: link},
 			{Content: "y", Width: 1, Link: link, Style: uv.Style{Fg: color.NRGBA{R: 100, A: 255}}},
-		})
+		}, 0)
 	}
 	done()
 	if s.bytes > 4096 || s.Len() >= 100 {
@@ -43,7 +43,7 @@ func TestPackedLinkBytesCountTowardsBudget(t *testing.T) {
 	s.SetMaxBytes(4096)
 	done := s.direct()
 	for i := 0; i < 10; i++ {
-		s.appendText([]byte("x"), uv.Style{}, uv.Link{URL: strings.Repeat("u", 8192), Params: fmt.Sprint(i)})
+		s.appendText([]byte("x"), uv.Style{}, uv.Link{URL: strings.Repeat("u", 8192), Params: fmt.Sprint(i)}, 0)
 	}
 	done()
 	// One oversized newest line is allowed, as with an oversized text line.
@@ -104,7 +104,7 @@ func BenchmarkPackedScrollbackUniqueLinks(b *testing.B) {
 		s.SetMaxBytes(4096)
 		done := s.direct()
 		for j := 0; j < 10000; j++ {
-			s.appendText([]byte("linked output"), uv.Style{}, uv.Link{URL: fmt.Sprintf("https://example.test/%d", j)})
+			s.appendText([]byte("linked output"), uv.Style{}, uv.Link{URL: fmt.Sprintf("https://example.test/%d", j)}, 0)
 		}
 		done()
 	}

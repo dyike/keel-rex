@@ -60,13 +60,13 @@ func (e *Emulator) prevTab(n int) {
 // is at phantom, the state will reset and the cursor is back in the screen.
 func (e *Emulator) moveCursor(dx, dy int) {
 	e.scr.moveCursor(dx, dy)
-	e.atPhantom = false
+	e.scr.cur.wrapPending = false
 }
 
 // setCursor sets the cursor position. This resets the phantom state.
 func (e *Emulator) setCursor(x, y int) {
 	e.scr.setCursor(x, y, false)
-	e.atPhantom = false
+	e.scr.cur.wrapPending = false
 }
 
 // setCursorPosition sets the cursor position. This respects [ansi.DECOM],
@@ -75,7 +75,7 @@ func (e *Emulator) setCursorPosition(x, y int) {
 	mode, ok := e.modes[ansi.DECOM]
 	margins := ok && mode.IsSet()
 	e.scr.setCursor(x, y, margins)
-	e.atPhantom = false
+	e.scr.cur.wrapPending = false
 }
 
 // carriageReturn moves the cursor to the leftmost column. If [ansi.DECOM] is
@@ -94,7 +94,7 @@ func (e *Emulator) carriageReturn() {
 	} else {
 		e.scr.setCursor(0, y, false)
 	}
-	e.atPhantom = false
+	e.scr.cur.wrapPending = false
 }
 
 // repeatPreviousCharacter repeats the previous character n times. This is

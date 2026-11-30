@@ -97,16 +97,6 @@ func (e *Emulator) handleGrapheme(content string, width int) {
 		Link:    e.scr.cursorLink(),
 	}
 
-	x, y := e.scr.CursorPosition()
-	if e.atPhantom && awm {
-		// moves cursor down similar to [Terminal.linefeed] except it doesn't
-		// respects [ansi.LNM] mode.
-		// This will reset the phantom state i.e. pending wrap state.
-		e.index()
-		_, y = e.scr.CursorPosition()
-		x = 0
-	}
-
 	// A single shift applies to the next character, whatever that character
 	// turns out to be. Take it now, so it cannot leak onto the one after this
 	// when this is a cluster no charset has a mapping for.
@@ -137,13 +127,22 @@ func (e *Emulator) handleGrapheme(content string, width int) {
 		e.lastChar, _ = utf8.DecodeRuneInString(content)
 	}
 
+	x, y := e.scr.CursorPosition()
+	cols := e.scr.Width()
+	if awm && (e.scr.cur.wrapPending || x > 0 && x+cell.Width > cols) {
+		used := x
+		if e.scr.cur.wrapPending {
+			used = cols
+		}
+		e.advanceLine(used)
+		_, y = e.scr.CursorPosition()
+		x = 0
+	}
 	e.scr.SetCell(x, y, &cell)
 
 	// Handle phantom state at the end of the line
-	e.atPhantom = awm && x >= e.scr.Width()-1
-	if !e.atPhantom {
-		x += cell.Width
-	}
+	e.scr.cur.wrapPending = awm && x+cell.Width >= cols
+	x = min(cols-1, x+cell.Width)
 
 	// NOTE: We don't reset the phantom state here, we handle it up above.
 	e.scr.setCursor(x, y, false)
@@ -203,8 +202,8 @@ func (e *Emulator) printText(run []byte) bool {
 	width := scr.Width()
 	for len(run) > 0 {
 		x, y := scr.CursorPosition()
-		if e.atPhantom {
-			e.index()
+		if e.scr.cur.wrapPending {
+			e.advanceLine(width)
 			_, y = scr.CursorPosition()
 			x = 0
 			scr.setCursor(x, y, false)
@@ -214,7 +213,7 @@ func (e *Emulator) printText(run []byte) bool {
 		}
 		line := scr.buf.Lines[y]
 		pen, link := scr.cur.Pen, scr.cur.Link
-		col, k, at := x, 0, x // at: where the last character went
+		col, k := x, 0
 		for k < len(run) {
 			s, w, size := e.textChar(run[k:])
 			// A wide character that does not fit, or cells of wide ones in
@@ -229,7 +228,6 @@ func (e *Emulator) printText(run []byte) bool {
 			if size == 1 {
 				e.lastChar = rune(run[k])
 			}
-			at = col
 			col += w
 			k += size
 		}
@@ -241,9 +239,7 @@ func (e *Emulator) printText(run []byte) bool {
 		}
 		scr.buf.TouchLine(x, y, col-x)
 		run = run[k:]
-		// As handleGrapheme has it: the wrap is pending after a character
-		// in the last column; one ending there leaves the cursor on it.
-		e.atPhantom = at >= width-1
+		e.scr.cur.wrapPending = col == width
 		scr.setCursor(min(col, width-1), y, false)
 	}
 	for len(run) > 0 { // the cursor left the screen: let the slow path decide
@@ -325,6 +321,11 @@ func (e *Emulator) simpleNext(b []byte) bool {
 	return e.runeInfo(r).simple
 }
 
+type textRow struct {
+	text []byte
+	wrap int
+}
+
 // scrollText takes, from the start of p, lines of text each ended by CR LF,
 // when they fill more rows than the screen has and the cursor waits at the
 // start of a blank bottom line: output scrolling past faster than it can be
@@ -342,7 +343,7 @@ func (e *Emulator) scrollText(p []byte) (n, resume int) {
 	w, h := scr.Width(), scr.Height()
 	if scr.scrollback == nil || len(p) < 2*h || h < 2 || w < 2 ||
 		e.parser.State() != parser.GroundState || len(e.grapheme) > 0 ||
-		e.gsingle != 0 || e.charsets[e.gl] != nil || !e.autoWrap || e.atPhantom ||
+		e.gsingle != 0 || e.charsets[e.gl] != nil || !e.autoWrap || e.scr.cur.wrapPending ||
 		scr.cur.X != 0 || scr.cur.Y != h-1 || scr.cur.Pen.Bg != nil ||
 		scr.scroll != scr.buf.Bounds() {
 		return 0, 1
@@ -359,7 +360,6 @@ lines:
 		linePen, lineLast := pen, last
 		lineRows := len(rows) // rows of the line so far go if it fails
 		k, start, cols := j, j, 0
-		edgeWide := false
 		for {
 			if k+1 < len(p) && p[k] == '\r' && p[k+1] == '\n' {
 				// The line feed scrolls a blank row in, in the pen's
@@ -368,7 +368,7 @@ lines:
 					rows = rows[:lineRows]
 					break lines
 				}
-				rows = append(rows, p[start:k])
+				rows = append(rows, textRow{p[start:k], 0})
 				pen, last = linePen, lineLast
 				j = k + 2
 				continue lines
@@ -406,30 +406,18 @@ lines:
 				}
 				size, cw = s, info.w
 			}
-			if cols == w && edgeWide {
-				// A wide character that ended at the last column left the
-				// cursor on it, not waiting to wrap: the next character
-				// takes its second cell. handleGrapheme's to place.
-				rows = rows[:lineRows]
-				break lines
-			}
 			if cols+cw > w {
-				// A full row wraps when the next character comes, and
-				// scrolls a blank row in as a line feed does. A wide
-				// character that does not fit a row that is not full is
-				// handleGrapheme's to place.
-				if cols < w || linePen.Bg != nil {
+				if linePen.Bg != nil {
 					rows = rows[:lineRows]
 					break lines
 				}
-				rows = append(rows, p[start:k])
+				rows = append(rows, textRow{p[start:k], cols})
 				start, cols = k, 0
 			}
 			if c < utf8.RuneSelf {
 				lineLast = c
 			}
 			cols += cw
-			edgeWide = cw > 1 && cols == w
 			k += size
 		}
 	}
@@ -452,26 +440,29 @@ lines:
 	screen := scr.buf.Lines
 	bottom := screen[h-1]
 	for y := 0; y < h-1; y++ {
-		scr.scrollback.Adopt(screen[y])
+		scr.scrollback.adopt(screen[y], scr.wrap[y])
 		screen[y] = scr.scrollback.Blank(w)
 	}
 	keep := rows[len(rows)-(h-1):]
 	done := scr.scrollback.direct()
-	for _, text := range rows[:len(rows)-(h-1)] {
+	for _, row := range rows[:len(rows)-(h-1)] {
+		text := row.text
 		if isPlainText(text) {
-			scr.scrollback.appendText(text, scr.cur.Pen, scr.cur.Link)
+			scr.scrollback.appendText(text, scr.cur.Pen, scr.cur.Link, row.wrap)
 		} else {
 			e.cellLine = e.textCells(text, e.cellLine[:0])
-			scr.scrollback.appendCells(e.cellLine)
+			scr.scrollback.appendCells(e.cellLine, row.wrap)
 		}
 	}
 	done()
-	for y, text := range keep {
+	for y, r := range keep {
+		scr.wrap[y] = r.wrap
 		row := screen[y]
 		fillLine(row, &uv.EmptyCell)
-		e.textCells(text, row[:0])
+		e.textCells(r.text, row[:0])
 	}
 	screen[h-1] = bottom
+	scr.wrap[h-1] = 0
 	for y := 0; y < h; y++ {
 		scr.buf.TouchLine(0, y, w)
 	}

@@ -401,3 +401,43 @@ func TestTerminalSelectionEmptyHistoryLinesAndAltScreen(t *testing.T) {
 		t.Fatalf("alternate screen selection=%q", got)
 	}
 }
+
+func TestTerminalCopyAndReflowAtPaneWidths(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remote=%t", remote), func(t *testing.T) {
+			h := newSelectionHarness(t, 1, remote, 100)
+			cols := h.term.cols
+			// The first record ends exactly at the margin with a real newline.
+			// The next has a space at a soft wrap and a wide glyph straddling
+			// the next margin. Its first and last rows span history and screen.
+			first := strings.Repeat("a", cols)
+			record := strings.Repeat("b", cols-1) + " " + strings.Repeat("c", cols-1) + "界" + strings.Repeat("d", 4*cols)
+			feedOutput(t, h.backend, "\x1b[3J\x1b[H"+first+"\r\n"+record+"\r\nEND")
+			want := first + "\n" + record + "\nEND"
+			for _, px := range []int{320, 640, 200, 320} {
+				h.size = image.Pt(px, 96)
+				h.render()
+				h.await(func() bool { return h.term.cols == h.term.viewFrame.Cols && strings.Contains(h.term.plain, "END") })
+				// Verify where the first record actually appears on screen.
+				h.wheel(-100)
+				row := backend.RowText(h.term.cells[:h.term.cols])
+				if row != first[:min(cols, h.term.cols)] {
+					t.Fatalf("width %d: first screen row %q", h.term.cols, row)
+				}
+				recordRow := (cols + h.term.cols - 1) / h.term.cols
+				row = backend.RowText(h.term.cells[recordRow*h.term.cols : (recordRow+1)*h.term.cols])
+				ascii := record[:2*cols-1]
+				if prefix := strings.TrimRight(ascii[:min(h.term.cols, len(ascii))], " "); !strings.HasPrefix(row, prefix) {
+					t.Fatalf("width %d: record starts with %q, want %q", h.term.cols, row, prefix)
+				}
+				h.pointer(pointer.Press, 0, 0, pointer.ButtonPrimary, 0)
+				h.pointer(pointer.Release, 0, 0, 0, 0)
+				h.term.selectAll()
+				if got := strings.TrimRight(h.copy(), "\n"); got != want {
+					t.Fatalf("width %d: clipboard %q, want %q", h.term.cols, got, want)
+				}
+				h.wheel(100)
+			}
+		})
+	}
+}

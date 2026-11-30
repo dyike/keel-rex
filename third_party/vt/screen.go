@@ -10,7 +10,8 @@ type Screen struct {
 	// cb is the callbacks struct to use.
 	cb *Callbacks
 	// The buffer of the screen.
-	buf *uv.RenderBuffer
+	buf  *uv.RenderBuffer
+	wrap []int // columns continued onto the next row, indexed like buf.Lines
 	// The cur of the screen.
 	cur, saved Cursor
 	// scroll is the scroll region.
@@ -23,6 +24,7 @@ type Screen struct {
 func NewScreen(w, h int) *Screen {
 	s := Screen{
 		buf:        uv.NewRenderBuffer(w, h),
+		wrap:       make([]int, h),
 		scrollback: NewScrollback(DefaultScrollbackSize),
 	}
 	s.scroll = s.buf.Bounds()
@@ -34,6 +36,7 @@ func NewScreen(w, h int) *Screen {
 // cursor styles, and resets the scroll region.
 func (s *Screen) Reset() {
 	s.buf.Clear()
+	clear(s.wrap)
 	s.cur = Cursor{}
 	s.saved = Cursor{}
 	s.scroll = s.buf.Bounds()
@@ -70,13 +73,28 @@ func (s *Screen) Height() int {
 	return s.buf.Height()
 }
 
-// Resize resizes the screen.
+// Resize resizes the fixed grid, preserving screen coordinates.
 func (s *Screen) Resize(width int, height int) {
+	// Old wrap points cease to describe the grid when its width changes.
+	wrap := make([]int, height)
+	if s.buf != nil && width == s.Width() {
+		copy(wrap, s.wrap)
+	}
+	s.wrap = wrap
 	if s.buf == nil {
 		s.buf = uv.NewRenderBuffer(width, height)
 	} else {
 		s.buf.Resize(width, height)
 		s.buf.Touched = nil
+	}
+	for _, c := range []*Cursor{&s.cur, &s.saved} {
+		if c.wrapPending && c.X < width-1 {
+			c.X++
+			c.wrapPending = false
+		}
+		c.wrapPending = c.wrapPending && c.X == width-1
+		c.X = max(0, min(c.X, width-1))
+		c.Y = max(0, min(c.Y, height-1))
 	}
 	s.scroll = s.buf.Bounds()
 }
@@ -99,8 +117,8 @@ func (s *Screen) ClearWithScrollback() {
 		// Save all lines that have content before clearing
 		for y := 0; y < s.buf.Height(); y++ {
 			line := s.buf.Line(y)
-			if line != nil && !s.isLineEmpty(line) {
-				s.scrollback.Push(line)
+			if line != nil && (s.wrap[y] > 0 || y > 0 && s.wrap[y-1] > 0 || !s.isLineEmpty(line)) {
+				s.scrollback.push(line, s.wrap[y])
 			}
 		}
 	}
@@ -119,8 +137,7 @@ func (s *Screen) isLineEmpty(line uv.Line) bool {
 
 // ClearArea clears the given area.
 func (s *Screen) ClearArea(area uv.Rectangle) {
-	s.buf.ClearArea(area)
-	s.touchArea(area)
+	s.FillArea(nil, area)
 }
 
 // Fill fills the screen or part of it.
@@ -130,6 +147,10 @@ func (s *Screen) Fill(c *uv.Cell) {
 
 // FillArea fills the given area with the given cell.
 func (s *Screen) FillArea(c *uv.Cell, area uv.Rectangle) {
+	area = area.Intersect(s.Bounds())
+	if area.Max.X == s.Width() && !area.Empty() {
+		clear(s.wrap[area.Min.Y:area.Max.Y])
+	}
 	s.buf.FillArea(c, area)
 	s.touchArea(area)
 }
@@ -298,9 +319,13 @@ func (s *Screen) DeleteCell(n int) {
 // scrolled past the top margin are lost. This is equivalent to [ansi.SU] which
 // moves the cursor to the top margin and performs a [ansi.DL] operation.
 func (s *Screen) ScrollUp(n int) {
+	s.scrollUp(n, 0)
+}
+
+func (s *Screen) scrollUp(n, wrap int) {
 	x, y := s.CursorPosition()
 	s.setCursor(s.cur.X, 0, true)
-	s.DeleteLine(n)
+	s.deleteLine(n, wrap)
 	s.setCursor(x, y, false)
 }
 
@@ -325,17 +350,26 @@ func (s *Screen) InsertLine(n int) bool {
 
 	x, y := s.cur.X, s.cur.Y
 
+	scroll := s.scroll.Intersect(s.Bounds())
 	// Only operate if cursor Y is within scroll region
-	if y < s.scroll.Min.Y || y >= s.scroll.Max.Y ||
-		x < s.scroll.Min.X || x >= s.scroll.Max.X {
+	if y < scroll.Min.Y || y >= scroll.Max.Y ||
+		x < scroll.Min.X || x >= scroll.Max.X {
 		return false
 	}
 
-	if s.fullWidth(s.scroll) {
-		s.rotateLines(y, s.scroll.Max.Y, -min(n, s.scroll.Max.Y-y))
+	if y > 0 {
+		s.wrap[y-1] = 0
+	} else if s.scrollback != nil {
+		s.scrollback.endLastLine()
+	}
+	if s.fullWidth(scroll) {
+		k := min(n, scroll.Max.Y-y)
+		s.rotateLines(y, scroll.Max.Y, -k)
+		s.wrap[scroll.Max.Y-1] = 0
 		return true
 	}
-	s.buf.InsertLineArea(y, n, s.blankCell(), s.scroll)
+	clear(s.wrap[y:scroll.Max.Y])
+	s.buf.InsertLineArea(y, n, s.blankCell(), scroll)
 
 	return true
 }
@@ -347,11 +381,15 @@ func (s *Screen) InsertLine(n int) bool {
 // are saved to the scrollback buffer before deletion.
 // It returns true if the operation was successful.
 func (s *Screen) DeleteLine(n int) bool {
+	return s.deleteLine(n, 0)
+}
+
+func (s *Screen) deleteLine(n, wrap int) bool {
 	if n <= 0 {
 		return false
 	}
 
-	scroll := s.scroll
+	scroll := s.scroll.Intersect(s.Bounds())
 	x, y := s.cur.X, s.cur.Y
 
 	// Only operate if cursor Y is within scroll region
@@ -360,6 +398,10 @@ func (s *Screen) DeleteLine(n int) bool {
 		return false
 	}
 
+	if y > 0 {
+		s.wrap[y-1] = 0
+	}
+	s.wrap[scroll.Max.Y-1] = wrap
 	// Save lines to scrollback if we're at the top of the scroll region
 	// and the scroll region uses the full width (typical terminal scroll).
 	// This captures lines that would be lost during scroll up operations.
@@ -371,18 +413,14 @@ func (s *Screen) DeleteLine(n int) bool {
 		k := min(n, scroll.Max.Y-y)
 		if save {
 			for i := y; i < y+k; i++ {
-				s.scrollback.Adopt(s.buf.Lines[i])
+				s.scrollback.adopt(s.buf.Lines[i], s.wrap[i])
 				s.buf.Lines[i] = s.scrollback.Blank(s.buf.Width())
 			}
 		}
 		s.rotateLines(y, scroll.Max.Y, k)
 		return true
 	}
-	if save {
-		// Save lines that will be deleted
-		linesToSave := min(n, scroll.Max.Y-y)
-		s.scrollback.PushN(s.buf, y, linesToSave)
-	}
+	clear(s.wrap[y:scroll.Max.Y])
 	s.buf.DeleteLineArea(y, n, s.blankCell(), scroll)
 
 	return true
@@ -404,6 +442,7 @@ func (s *Screen) rotateLines(top, bottom, n int) {
 		return
 	}
 	region := lines[top:bottom]
+	wrap := s.wrap[top:bottom]
 	k := n
 	if k < 0 {
 		k = -k
@@ -412,11 +451,15 @@ func (s *Screen) rotateLines(top, bottom, n int) {
 	var spare [8]uv.Line
 	out := spare[:0]
 	if n > 0 {
+		copy(wrap, wrap[k:])
+		clear(wrap[len(wrap)-k:])
 		out = append(out, region[:k]...)
 		copy(region, region[k:])
 		copy(region[len(region)-k:], out)
 		out = region[len(region)-k:]
 	} else {
+		copy(wrap[k:], wrap)
+		clear(wrap[:k])
 		out = append(out, region[len(region)-k:]...)
 		copy(region[k:], region[:len(region)-k])
 		copy(region, out)

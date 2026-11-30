@@ -41,7 +41,7 @@ type Emulator struct {
 	modes ansi.Modes
 	// textLines is scrollText's buffer of the lines it finds, cellLine its
 	// buffer for the cells of a line.
-	textLines [][]byte
+	textLines []textRow
 	cellLine  uv.Line
 	sgrParams ansi.Params
 	// runes caches what printing needs of the characters printed, see runeInfo.
@@ -82,10 +82,6 @@ type Emulator struct {
 
 	// Indicates if the terminal is closed.
 	closed bool
-
-	// atPhantom indicates if the cursor is out of bounds.
-	// When true, and a character is written, the cursor is moved to the next line.
-	atPhantom bool
 }
 
 var _ Terminal = (*Emulator)(nil)
@@ -171,6 +167,15 @@ func (e *Emulator) CellAt(x, y int) *uv.Cell {
 	return e.scr.CellAt(x, y)
 }
 
+// LineWrap returns the number of columns continued onto the following
+// screen row, or zero if this row ends a logical line.
+func (e *Emulator) LineWrap(y int) int {
+	if y < 0 || y >= len(e.scr.wrap) {
+		return 0
+	}
+	return e.scr.wrap[y]
+}
+
 // SetCell sets the current focused screen cell at the given x, y position.
 func (e *Emulator) SetCell(x, y int, c *uv.Cell) {
 	e.scr.SetCell(x, y, c)
@@ -232,32 +237,21 @@ func (e *Emulator) CursorPosition() uv.Position {
 
 // Resize resizes the terminal.
 func (e *Emulator) Resize(width int, height int) {
-	x, y := e.scr.CursorPosition()
-	if e.atPhantom {
-		if x < width-1 {
-			e.atPhantom = false
-			x++
-		}
+	main, alt := &e.scrs[0], &e.scrs[1]
+	if width == main.Width() && height == main.Height() {
+		return
 	}
-
-	if y < 0 {
-		y = 0
+	oldCursor := e.CursorPosition()
+	if width != main.Width() && width > 0 && height > 0 && main.scrollback != nil {
+		main.reflow(width, height)
+	} else {
+		main.Resize(width, height)
 	}
-	if y >= height {
-		y = height - 1
-	}
-	if x < 0 {
-		x = 0
-	}
-	if x >= width {
-		x = width - 1
-	}
-
-	e.scrs[0].Resize(width, height)
-	e.scrs[1].Resize(width, height)
+	alt.Resize(width, height)
 	e.tabstops = uv.DefaultTabStops(width)
-
-	e.setCursor(x, y)
+	if pos := e.CursorPosition(); pos != oldCursor && e.cb.CursorPosition != nil {
+		e.cb.CursorPosition(oldCursor, pos)
+	}
 
 	if e.isModeSet(ansi.ModeInBandResize) {
 		_, _ = io.WriteString(e.pw, ansi.InBandResize(e.Height(), e.Width(), 0, 0))

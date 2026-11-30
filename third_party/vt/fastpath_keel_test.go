@@ -100,7 +100,13 @@ func TestFastPathsMatchSlowPath(t *testing.T) {
 		if a, b := slow.ScrollbackLen(), fast.ScrollbackLen(); a != b {
 			t.Fatalf("seed %d: scrollback %d lines slow, %d fast", seed, a, b)
 		}
-		for y := 0; y < slow.ScrollbackLen(); y++ {
+		first, length, _ := slow.Scrollback().State()
+		for y := range length {
+			_, a, _ := slow.Scrollback().AbsoluteRow(first + y)
+			_, b, _ := fast.Scrollback().AbsoluteRow(first + y)
+			if a != b {
+				t.Fatalf("seed %d: history row %d wrap: slow %d fast %d", seed, y, a, b)
+			}
 			for x := 0; x < w; x++ {
 				if a, b := dumpCell(slow.ScrollbackCellAt(x, y)), dumpCell(fast.ScrollbackCellAt(x, y)); a != b {
 					t.Fatalf("seed %d: scrollback (%d,%d): slow %s fast %s", seed, x, y, a, b)
@@ -108,6 +114,9 @@ func TestFastPathsMatchSlowPath(t *testing.T) {
 			}
 		}
 		for y := 0; y < h; y++ {
+			if a, b := slow.LineWrap(y), fast.LineWrap(y); a != b {
+				t.Fatalf("seed %d: screen row %d wrap: slow %d fast %d", seed, y, a, b)
+			}
 			for x := 0; x < w; x++ {
 				if a, b := dumpCell(slow.CellAt(x, y)), dumpCell(fast.CellAt(x, y)); a != b {
 					t.Fatalf("seed %d: screen (%d,%d): slow %s fast %s", seed, x, y, a, b)

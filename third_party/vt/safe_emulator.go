@@ -48,6 +48,13 @@ func (se *SafeEmulator) Render() string {
 	return se.Emulator.Render()
 }
 
+// LineWrap returns a screen row's wrap point in a concurrency-safe manner.
+func (se *SafeEmulator) LineWrap(y int) int {
+	se.mu.RLock()
+	defer se.mu.RUnlock()
+	return se.Emulator.LineWrap(y)
+}
+
 // SetCell sets a cell in the emulator in a concurrency-safe manner.
 func (se *SafeEmulator) SetCell(x, y int, cell *uv.Cell) {
 	se.mu.Lock()
