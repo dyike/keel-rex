@@ -5,7 +5,7 @@
 直接打开 `dist/Rex Keel.app`，或在项目目录运行：
 
 ```sh
-CGO_ENABLED=0 keel run -- -dir /path/to/project
+CGO_ENABLED=0 go tool keel run -- -dir /path/to/project
 ```
 
 Windows 在 PowerShell 中运行 `go run .`。需要 Go 1.26 和 [Windows 10 1809 或更新版本](https://learn.microsoft.com/en-us/windows/console/createpseudoconsole)；默认使用 `pwsh.exe`，未安装时依次选择 `powershell.exe`、`COMSPEC` 和 `cmd.exe`。后台服务使用 Windows 文件锁和独立进程，终端使用 ConPTY；界面加载 Segoe UI、Consolas 和可用的微软雅黑，缺失字体时使用 Go 字体。macOS 保留 `SHELL` 指定的自定义路径；当它为空、`/bin/bash` 或 `/bin/sh` 时，自动读取账号配置的登录 shell，避免 Finder 启动 App 时误用系统 bash。新会话的 `SHELL` 同步为实际选择的路径；已有会话继续保留原环境。
@@ -223,9 +223,9 @@ go run . -end-sessions
 
 ## 开发与验证
 
-需要 Go 1.26；macOS 还需要 Xcode Command Line Tools。Keel 依赖固定为正式发布的 v0.6.5，构建不需要同级 Keel 仓库。macOS 的 `keel run` 使用带图标资源的临时应用包，退出时清理；热重载和 `-watch=false` 使用同一启动方式。
+需要 Go 1.26；macOS 还需要 Xcode Command Line Tools。Keel 依赖固定为正式发布的 v0.6.7，构建不需要同级 Keel 仓库。macOS 的 `keel run` 使用带图标资源的临时应用包，退出时清理；热重载和 `-watch=false` 使用同一启动方式。
 
-macOS 零 CGO 打包请运行 `./tools/build-macos.sh`。Keel v0.6.5 的 macOS 打包器会强制开启 CGO，项目脚本读取 `keel.json`，直接编译并检查二进制的 `CGO_ENABLED=0` 标记，再用系统工具生成图标并完成本机签名。
+macOS 零 CGO 打包请运行 `./tools/build-macos.sh`。脚本调用 `CGO_ENABLED=0 go tool keel build -target darwin -o dist`，再检查成品的构建标记和签名。Keel v0.6.7 会沿用环境中的 `CGO_ENABLED`，手动打包时请显式设为 `0`。
 
 `go tool keel` 使用 `go.mod` 固定的 CLI 版本。本地修改 Keel CLI 后，在 Keel 仓库执行 `go install ./cmd/keel`，再在本项目运行 `keel run`。
 
