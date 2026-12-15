@@ -33,10 +33,26 @@ func (a *app) applicationMenu() []window.MenuItem {
 			shortcut = desktopChrome.shortcut("mod+shift+p")
 		}
 		return window.MenuItem{ID: id, Title: title, Shortcut: shortcut, OnSelect: func() {
+			a := a.target()
 			if id == "quit" {
-				if a.window != nil {
-					a.window.Close()
+				a.quitWindows()
+				return
+			}
+			if d := a.desktop; d != nil && d.settings != nil && d.settings.Focused() {
+				if id == "close-pane" {
+					d.settings.Close()
+					return
 				}
+				if id != "settings" && id != "new-window" && id != "quick" {
+					return
+				}
+			}
+			if a.sessionPicker && id == "sessions" {
+				a.closeOverlay()
+				return
+			}
+			if a.sessionPicker && id == "new-session" {
+				a.newFromPicker()
 				return
 			}
 			if a.overlayOpen() {
@@ -61,16 +77,16 @@ func (a *app) applicationMenu() []window.MenuItem {
 			item("host", "About this host"), {Separator: true}, item("quit", "Quit Rex (keep sessions)"), item("end-all", "Quit and end all sessions…"),
 		}},
 		window.MenuItem{Title: "Shell", Children: []window.MenuItem{
-			item("new-tab", "New tab"), item("directory", "Open directory…"), item("split-right", "Split right"), item("split-down", "Split down"), item("close-pane", "Close pane"), item("close-tab", "Close tab"), item("restart", "Restart shell…"),
+			item("new-session", "New Session"), item("rename-session", "Rename session…"), item("close-session", "Close session…"), item("new-window", "New window"), item("settings", "Settings…"), item("new-tab", "New tab"), item("directory", "Open directory…"), item("split-right", "Split right"), item("split-down", "Split down"), item("close-pane", "Close pane"), item("close-tab", "Close tab"), item("restart", "Restart shell…"),
 		}},
 		window.MenuItem{Title: "Edit", Role: window.MenuEdit, Children: []window.MenuItem{
 			edit("copy", "Copy", "mod+c", window.MenuCopy), edit("paste", "Paste", "mod+v", window.MenuPaste), edit("select-all", "Select all", "mod+a", window.MenuSelectAll), item("search", "Find in terminal…"), item("clear", "Clear screen and scrollback"),
 		}},
 		window.MenuItem{Title: "View", Children: []window.MenuItem{
-			item("palette", "Command palette…"), item("zoom", "Zoom / restore pane"), item("equalize", "Equalize panes"), item("larger", "Larger text"), item("smaller", "Smaller text"), item("actual-size", "Actual text size"), item("light", "Appearance: Light"), item("dark", "Appearance: Dark"), item("system", "Appearance: System"),
+			item("sessions", "Switch session…"), item("activity", "Agent activity…"), item("sidebar", "Toggle sidebar"), item("quick", "Quick Terminal"), item("palette", "Command palette…"), item("zoom", "Zoom / restore pane"), item("equalize", "Equalize panes"), item("larger", "Larger text"), item("smaller", "Smaller text"), item("actual-size", "Actual text size"), item("light", "Appearance: Light"), item("dark", "Appearance: Dark"), item("system", "Appearance: System"),
 		}},
 		window.MenuItem{Title: "Tabs", Children: []window.MenuItem{
-			item("previous-tab", "Previous tab"), item("next-tab", "Next tab"), item("rename", "Rename tab…"),
+			item("detach", "Move tab to new window"), item("previous-tab", "Previous tab"), item("next-tab", "Next tab"), item("rename", "Rename tab…"),
 		}},
 	}
 	if !desktopChrome.trafficLights {

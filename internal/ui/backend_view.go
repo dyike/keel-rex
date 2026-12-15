@@ -31,13 +31,14 @@ func (a *app) terminalView(s backend.Session, p *pane, focus bool) *terminal {
 // program icon, activity or attention need a frame; changing screen cells do not.
 // Read visibility atomically here, without touching frame-locked app state.
 type terminalNoticeState struct {
+	reportID                  uint64
 	directory, title, program string
 	exited, busy              bool
 	bells                     int
 }
 
 func terminalNotice(f backend.Frame, now time.Time) terminalNoticeState {
-	return terminalNoticeState{f.Dir, f.Title, f.Program, f.Exited, now.Sub(f.LastOutput) < 600*time.Millisecond, f.Bells}
+	return terminalNoticeState{f.ReportID, f.Dir, f.Title, f.Program, f.Exited, now.Sub(f.LastOutput) < 600*time.Millisecond, f.Bells}
 }
 
 func (t *terminal) observe(changed <-chan struct{}, last terminalNoticeState, post func(func())) {
@@ -72,6 +73,7 @@ func (t *terminal) setVisible(visible bool) {
 func (t *terminal) releasePaint() {
 	t.cells, t.rowVersions, t.rowPaints = nil, nil, nil
 	t.plain = ""
+	t.images = imageCache{}
 	t.glyphRenderer.Release()
 }
 

@@ -19,6 +19,16 @@ func (a *app) commands() []appCommand {
 		{"new-tab", "New tab", "mod+t", "⌘T", a.newTab},
 		{"split-right", "Split right", "mod+d", "⌘D", func() { a.split(true) }},
 		{"split-down", "Split down", "mod+shift+d", "⇧⌘D", func() { a.split(false) }},
+		{"new-window", "New window", "mod+shift+n", "⇧⌘N", a.newWindow},
+		{"new-session", "New Session", "mod+n", "⌘N", func() { a.createSession("") }},
+		{"rename-session", "Rename session…", "", "", a.renameSession},
+		{"close-session", "Close session…", "", "", a.requestCloseSession},
+		{"detach", "Move tab to new window", "", "", func() { a.detachTab(a.tabs[a.active]) }},
+		{"sessions", "Change session…", "mod+k", "⌘K", a.openSessions},
+		{"activity", "Agent activity…", "mod+shift+a", "⇧⌘A", a.openActivity},
+		{"settings", "Settings…", "mod+,", "⌘,", a.openSettings},
+		{"sidebar", "Toggle sidebar", "mod+b", "⌘B", func() { a.prefs.Sidebar = !a.prefs.Sidebar; a.savePreferences() }},
+		{"quick", "Quick Terminal", "", "", a.quickTerminal},
 		{"close-pane", "Close pane", "mod+w", "⌘W", func() { a.requestClosePane(a.focused) }},
 		{"close-tab", "Close tab", "mod+shift+w", "⇧⌘W", a.requestCloseTab},
 		{"zoom", "Zoom / restore pane", "mod+shift+enter", "⇧⌘↩", func() { a.tabs[a.active].zoom = !a.tabs[a.active].zoom }},
@@ -27,7 +37,7 @@ func (a *app) commands() []appCommand {
 		{"previous-tab", "Previous tab", "mod+shift+[", "⇧⌘[", func() { a.cycleTab(-1) }},
 		{"rename", "Rename tab", "mod+shift+r", "⇧⌘R", a.startRename},
 		{"directory", "Open directory", "mod+o", "⌘O", a.openDirectory},
-		{"clear", "Clear screen and scrollback", "mod+k", "⌘K", func() {
+		{"clear", "Clear screen and scrollback", "mod+shift+k", "⇧⌘K", func() {
 			if a.focused != nil && a.focused.term != nil {
 				a.focused.term.session.Clear()
 				a.focused.term.scroll = 0
@@ -43,6 +53,17 @@ func (a *app) commands() []appCommand {
 		{"light", "Appearance: Light", "", "", func() { a.setAppearance("light") }},
 		{"dark", "Appearance: Dark", "", "", func() { a.setAppearance("dark") }},
 		{"system", "Appearance: System", "", "", func() { a.setAppearance("system") }},
+		{"task-names", "Toggle automatic agent task names", "", "", func() { a.prefs.DisableTaskNames = !a.prefs.DisableTaskNames; a.savePreferences() }},
+		{"resume-agent", "Resume disconnected agent", "", "", func() {
+			if err := a.recoverPane(a.focused, false); err != nil {
+				a.notice = err.Error()
+			}
+		}},
+		{"reconnect", "Reconnect SSH terminal", "", "", func() {
+			if err := a.recoverPane(a.focused, true); err != nil {
+				a.notice = err.Error()
+			}
+		}},
 		{"codex", "Launch Codex in focused terminal", "", "", a.codex},
 		{"git", "Open Git changes pane", "", "", a.openGit},
 		{"snake", "Run Snake in focused terminal", "", "", a.launchSnake},
@@ -61,7 +82,27 @@ func (a *app) commands() []appCommand {
 		d := direction
 		commands = append(commands, appCommand{"focus-" + d.name, "Focus pane " + d.name, "mod+alt+" + d.key, "⌥⌘" + d.hint, func() { a.moveFocus(d.x, d.y) }}, appCommand{"divider-" + d.name, "Move divider " + d.name, "mod+ctrl+" + d.key, "⌃⌘" + d.hint, func() { a.resizeDivider(d.x, d.y) }})
 	}
+	commands = append(commands, appCommand{"reload-lua", "Reload init.lua", "", "", a.reloadLua})
+	if a.desktop != nil && a.desktop.ext != nil {
+		x := a.desktop.ext
+		for _, c := range x.commands {
+			commands = append(commands, appCommand{"lua:" + c.title, c.title, c.key, c.key, func() {
+				if a.desktop.ext != x {
+					return
+				}
+				block := ""
+				if a.focused != nil && a.focused.term != nil {
+					block = a.focused.term.session.ID()
+				}
+				x.call(a, c.fn, block, "")
+			}})
+		}
+	}
 	for i := range commands {
+		if binding := a.prefs.Keys[commands[i].ID]; binding != "" {
+			commands[i].Shortcut = binding
+			commands[i].Hint = binding
+		}
 		commands[i].Shortcut = desktopChrome.shortcut(commands[i].Shortcut)
 		commands[i].Hint = desktopChrome.shortcutHint(commands[i].Shortcut, commands[i].Hint)
 	}
@@ -72,6 +113,19 @@ func (a *app) shortcuts(cx *el.Context) {
 		return
 	}
 	if a.palette {
+		if a.sessionPicker {
+			if a.sessionCompact {
+				cx.Shortcut("enter", a.runPaletteSelection)
+			}
+			for _, cmd := range a.commands() {
+				if cmd.ID == "sessions" {
+					cx.Shortcut(cmd.Shortcut, a.closeOverlay)
+				}
+				if cmd.ID == "new-session" {
+					cx.Shortcut(cmd.Shortcut, a.newFromPicker)
+				}
+			}
+		}
 		rows := a.paletteResults()
 		cx.Shortcut("down", func() {
 			if len(rows) > 0 {
@@ -106,20 +160,7 @@ func (a *app) shortcuts(cx *el.Context) {
 			}
 		})
 	}
-	if a.palette {
-		rows := a.paletteResults()
-		cx.Shortcut("down", func() {
-			if len(rows) > 0 {
-				a.paletteIndex = (a.paletteIndex + 1) % len(rows)
-			}
-		})
-		cx.Shortcut("up", func() {
-			if len(rows) > 0 {
-				a.paletteIndex = (a.paletteIndex + len(rows) - 1) % len(rows)
-			}
-		})
-		cx.Shortcut("enter", a.runPaletteSelection)
-	}
+
 }
 func (a *app) runCommand(id string) {
 	for _, command := range a.commands() {
@@ -130,6 +171,8 @@ func (a *app) runCommand(id string) {
 	}
 }
 func (a *app) openPalette() {
+	a.activityOpen = false
+	a.sessionPicker, a.sessionCompact, a.sessionOptions = false, false, false
 	a.palette = true
 	a.paletteFocus = true
 	a.query = ""
@@ -143,9 +186,12 @@ func (a *app) overlayOpen() bool {
 }
 func (a *app) closeOverlay() {
 	a.notice = ""
+	a.activityOpen = false
+	a.sessionPicker, a.sessionCompact, a.sessionOptions = false, false, false
 	a.palette = false
 	a.directoryOpen = false
 	a.renameOpen = false
+	a.sessionEdit = ""
 	a.hostOpen = false
 	a.menuTab = nil
 	a.contextPane = nil
@@ -209,6 +255,12 @@ func (a *app) runPaletteSelection() {
 	run()
 }
 func (a *app) paletteResults() []appCommand {
+	if a.activityOpen {
+		return a.activityResults()
+	}
+	if a.sessionPicker {
+		return a.sessionResults()
+	}
 	rows := a.commands()
 	for index, tab := range a.tabs {
 		index, tab := index, tab
@@ -220,6 +272,7 @@ func (a *app) paletteResults() []appCommand {
 			rows = append(rows, appCommand{Title: fmt.Sprintf("Go to tab %d · %s", index+1, label), Run: func() { a.activate(index); a.focusPane(p) }})
 		})
 	}
+
 	if strings.TrimSpace(a.query) == "" {
 		return rows
 	}

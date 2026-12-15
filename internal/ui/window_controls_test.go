@@ -15,6 +15,7 @@ import (
 	"github.com/dyike/keel/gio/layout"
 	"github.com/dyike/keel/gio/op"
 	"github.com/dyike/keel/gio/unit"
+	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/window"
 )
@@ -78,7 +79,7 @@ func TestIntegratedWindowsHeader(t *testing.T) {
 						if count == 1 {
 							_, rowWidth, _ := a.tabStripLayout(float32(width))
 							blankLeft := desktopChrome.tabsLeft() + rowWidth + 6
-							blankRight := desktopChrome.toolbarRight(float32(width)) - 82
+							blankRight := desktopChrome.toolbarRight(float32(width)) - 117
 							point := f32.Pt((blankLeft+blankRight)/2*scale, 22*scale)
 							if action, ok := router.ActionAt(point); !ok || action != system.ActionMove {
 								t.Fatal("empty header must support native window dragging")
@@ -95,6 +96,45 @@ func TestIntegratedWindowsHeader(t *testing.T) {
 					})
 				}
 			}
+		}
+	}
+}
+
+type headerWindow struct {
+	core.WindowControls
+	area paneRect
+}
+
+func (w *headerWindow) TitleBarArea(x, y, width, height float32) {
+	w.area = paneRect{x, y, width, height}
+}
+
+func TestMacHeaderDoubleClickArea(t *testing.T) {
+	previous := desktopChrome
+	desktopChrome = chromeForPlatform("darwin")
+	t.Cleanup(func() { desktopChrome = previous })
+	win := &headerWindow{}
+	defer core.SetCurrentWindow(win)()
+	a := &app{prefs: defaultPreferences()}
+	for i := range 14 {
+		a.tabs = append(a.tabs, &workspace{root: &pane{}, title: fmt.Sprint(i)})
+		win.area = paneRect{}
+		root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+			box := el.Div().WFull().HFull()
+			a.renderHeader(cx, box, 800)
+			return box
+		}))
+		var ops op.Ops
+		var router input.Router
+		root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Now: time.Now(), Metric: unit.Metric{PxPerDp: 2, PxPerSp: 2}, Constraints: layout.Exact(image.Pt(1600, 92))})
+		router.Frame(&ops)
+		_, rowWidth, _ := a.tabStripLayout(800)
+		r := win.area
+		if action, ok := router.ActionAt(f32.Pt(2*r.X+r.W, 44)); !ok || action != system.ActionMove {
+			t.Fatalf("%d tabs: title area is not draggable", i+1)
+		}
+		if r.X != desktopChrome.tabsLeft()+rowWidth+6 || r.W < 40 || r.X+r.W > 800-72 || r.Y != 0 || r.H != 46 {
+			t.Fatalf("%d tabs: unexpected native title area %+v", i+1, r)
 		}
 	}
 }

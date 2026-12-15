@@ -3,6 +3,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/dyike/keel-rex/internal/agents"
 	"github.com/dyike/keel-rex/internal/backend"
 	"github.com/dyike/keel/gio/op/clip"
 	"github.com/dyike/keel/ui/core"
@@ -19,12 +20,19 @@ import (
 var nextID int
 
 type pane struct {
-	bounds      paneRect
-	attention   bool
-	restarting  bool
-	seenBells   int
-	lastProgram string
-	wasBusy     bool // busy when last drawn
+	pending       *backend.Resume
+	ssh           *agents.SSH
+	orphan        bool
+	bounds        paneRect
+	attention     bool
+	restarting    bool
+	seenBells     int
+	lastProgram   string
+	agent         string
+	agentRevision uint64
+	reports       []backend.ProgramStatus
+	lastAlert     time.Time
+	wasBusy       bool // busy when last drawn
 
 	id                int
 	first, second     *pane
@@ -37,6 +45,7 @@ type pane struct {
 	err               string
 }
 type workspace struct {
+	taskTitle   string
 	focus       *pane
 	customTitle bool
 
@@ -45,6 +54,11 @@ type workspace struct {
 	title string
 }
 type app struct {
+	previousFocus                       *pane
+	named                               bool
+	desktop                             *desktop
+	windowTitle                         string
+	nativeReady                         bool
 	service                             backend.WorkspaceService
 	window                              *window.Window
 	closed                              bool
@@ -75,14 +89,19 @@ type app struct {
 	hostModel                           string
 	appearanceDark                      bool
 
-	paletteFocus bool
-	tabs         []*workspace
-	active       int
-	focused      *pane
-	cwd          string
-	palette      bool
-	path         string
-	notice       string
+	paletteFocus                                  bool
+	sessionPicker, sessionCompact, sessionOptions bool
+	activityOpen                                  bool
+	sessionName, sessionEdit                      string
+	inactive                                      []tabSession
+	detachReady                                   bool
+	tabs                                          []*workspace
+	active                                        int
+	focused                                       *pane
+	cwd                                           string
+	palette                                       bool
+	path                                          string
+	notice                                        string
 }
 
 func newPane(a *app, dir string) *pane {
@@ -110,7 +129,7 @@ func newAppShell(dir, dataDir string) *app {
 }
 
 func newAppShellWithService(dir, dataDir string, service backend.WorkspaceService) *app {
-	a := &app{cwd: dir, path: dir, dataDir: dataDir, service: service, started: time.Now()}
+	a := &app{sessionName: filepath.Base(dir), cwd: dir, path: dir, dataDir: dataDir, service: service, started: time.Now()}
 	a.loadPreferences()
 	a.appearanceDark = a.prefs.Appearance == "dark" || a.prefs.Appearance == "system" && systemDark()
 	a.loadHostInfo()
@@ -259,6 +278,9 @@ func (a *app) close() {
 	if a.closed {
 		return
 	}
+	if a.foldWindow() {
+		return
+	}
 	a.persist(true)
 	if a.window != nil {
 		width, height := a.window.Size()
@@ -269,7 +291,7 @@ func (a *app) close() {
 	if a.persistQueue != nil {
 		close(a.persistQueue)
 	}
-	for _, t := range a.tabs {
+	for _, t := range a.allTabs() {
 		t.root.each(func(p *pane) {
 			if p.term != nil {
 				p.term.visible.Store(false)
@@ -280,6 +302,15 @@ func (a *app) close() {
 	}
 }
 func (a *app) endAll() {
+	if d := a.desktop; d != nil && len(d.windows) > 0 {
+		a = d.windows[0]
+		for _, other := range d.windows[1:] {
+			other.closed = true
+			for _, tab := range other.allTabs() {
+				tab.root.close()
+			}
+		}
+	}
 	a.persist(true)
 	a.closed = true
 	if a.persistQueue != nil {
@@ -289,12 +320,10 @@ func (a *app) endAll() {
 		a.backendService().Shutdown()
 		a.dataDir = ""
 	}
-	for _, t := range a.tabs {
+	for _, t := range a.allTabs() {
 		t.root.close()
 	}
-	if a.window != nil {
-		a.window.Close()
-	}
+	a.quitWindows()
 }
 func (a *app) codex() {
 	if a.focused == nil {
@@ -312,6 +341,13 @@ func (a *app) codex() {
 }
 func (a *app) Render(cx *el.Context) el.Element {
 	w, h := cx.ViewportSize()
+	if a.desktop != nil && a.window != nil && a.window.Focused() {
+		a.desktop.active = a
+		if !a.nativeReady && os.Getenv("KEEL_HEADLESS") != "1" {
+			a.nativeReady = true
+			installNative(a)
+		}
+	}
 	a.shortcuts(cx)
 	a.syncTerminalVisibility()
 	// Activity, appearance and the saved layout are checked between frames:
@@ -324,11 +360,21 @@ func (a *app) Render(cx *el.Context) el.Element {
 	})
 	root := el.Div().W(el.Dp(w)).H(el.Dp(h)).Child(el.Widget(&chrome{a}))
 	a.renderHeader(cx, root, w)
+	left, top := float32(8), float32(46)
+	if a.prefs.Sidebar {
+		left += a.sidebar(cx, root, h)
+		if desktopChrome.trafficLights {
+			top = 8
+		}
+	}
 	space := a.tabs[a.active]
 	if space.zoom && a.focused != nil {
-		root.Child(a.pane(cx, a.focused, 8, 46, w-16, h-54))
+		root.Child(a.pane(cx, a.focused, left, top, w-left-8, h-top-8))
 	} else {
-		a.layout(cx, root, space.root, 8, 46, w-16, h-54)
+		a.layout(cx, root, space.root, left, top, w-left-8, h-top-8)
+	}
+	if a.draggingTab != nil && a.detachReady {
+		root.Child(el.Div().Absolute().Top(56).Left(w/2 - 115).W(el.Dp(230)).P(12).Rounded(12).Bg(rgb(0x265ac6)).Items(el.Center).Child(el.Text("Release to open in a new window").TextSize(12).Bold().TextColor(rgb(0xffffff))))
 	}
 	if a.notice != "" && !a.overlayOpen() {
 		root.Child(el.Div().Absolute().Left(16).Top(h-68).W(el.Dp(max(180, min(w-32, 560)))).Bg(a.colors().panel).Border(1, a.colors().border).Rounded(8).P(10).Role("status").Child(el.Text(a.notice).TextSize(11).TextColor(a.colors().text).MaxLines(2), el.Div().Role("button").Name("Dismiss notice").OnClick(func() { a.notice = "" }).Child(el.Text("Dismiss").TextSize(10).TextColor(a.colors().muted))))
@@ -365,25 +411,42 @@ func (a *app) pane(cx *el.Context, p *pane, x, y, w, h float32) el.Element {
 	if a.focused == p {
 		border = rgb(0x92b3ad)
 	}
-	card := el.Div().Absolute().Left(x).Top(y).W(el.Dp(w)).H(el.Dp(h)).Rounded(10).P(1).Decorate(func(gtx core.C, draw func()) {
+	if a.glass() {
+		colors.panel.A = a.prefs.Opacity
+	}
+	pose := el.Pose{}
+	if a.focused != p {
+		pose.Fade = .16
+	}
+	card := el.Div().ID(fmt.Sprintf("card-%d", p.id)).AnimateLayout(el.Tween(150*time.Millisecond, el.EaseOut)).Absolute().Left(x).Top(y).W(el.Dp(w)).H(el.Dp(h)).Rounded(10).P(1).Decorate(func(gtx core.C, draw func()) {
 		paintPaneSurface(gtx, colors.panel, border)
 		draw()
 	}).Child(root)
+	report := p.liveReport()
 	name := "Shell"
 	icon := "fish"
 	if p.term != nil {
 		name = programTitle(p.term.session) + " · " + shortPath(p.term.session.Directory())
+		if report.State != "" {
+			name = reportText(report) + " · " + name
+		} else if p.agent != "" && len(p.reports) == 0 {
+			name = p.agent + " · " + name
+		}
 		icon = programIcon(p.term.session)
 	}
 	if p.git != nil {
 		name = "Git Changes · " + shortPath(p.git.dir)
 		icon = "git"
 	}
-	head := el.Div().ID(fmt.Sprintf("pane-head-%d", p.id)).OnClick(func() { a.focusPane(p) }).OnContextMenu(func() { a.contextPane = p }).Role("group").Name("Pane header "+strconv.Itoa(p.id)).Focusable(false).Row().H(el.Dp(26)).NoShrink().Items(el.Center).Gap(6).Child(el.Widget(core.Func(func(gtx core.C) core.D {
+	head := el.Div().ID(fmt.Sprintf("pane-head-%d", p.id)).AnimatePose(pose, el.Tween(110*time.Millisecond, el.EaseOut)).OnClick(func() { a.focusPane(p) }).OnContextMenu(func() { a.paneMenu(p) }).Role("group").Name("Pane header " + strconv.Itoa(p.id)).Focusable(false).Row().H(el.Dp(26)).NoShrink().Items(el.Center).Gap(6).Child(el.Widget(core.Func(func(gtx core.C) core.D {
 		pp := painter{gtx, gtx.Metric.PxPerDp}
 		pp.glyph(icon, 1.75, 1.75, 14.5, colors.text)
 		return core.D{Size: image.Pt(gtx.Dp(18), gtx.Dp(18))}
-	})), el.Text(name).TextSize(13).Bold().MaxLines(1).Grow().W(el.Dp(0)))
+	})))
+	if report.State != "" {
+		head.Child(el.Div().Role("button").Name("Program status · " + reportText(report)).OnClick(a.openActivity).P(3).Child(reportDot(report.State)))
+	}
+	head.Child(el.Text(name).TextSize(13).Bold().MaxLines(1).Grow().W(el.Dp(0)))
 	tool := func(n, ic string, fn func()) el.Element {
 		return el.Div().Role("button").Name(n + " pane " + strconv.Itoa(p.id)).OnClick(fn).NoShrink().Rounded(10).Hover(func(s *el.Style) { s.Bg(colors.hover) }).W(el.Dp(26)).H(el.Dp(26)).Child(el.Widget(core.Func(func(gtx core.C) core.D {
 			sc := gtx.Metric.PxPerDp
@@ -397,12 +460,17 @@ func (a *app) pane(cx *el.Context, p *pane, x, y, w, h float32) el.Element {
 		expandIcon, expandName = "restore", "Restore"
 	}
 	head.Child(tool("Split vertically", "split-v", func() { a.focusPane(p); a.split(true) }), tool("Split horizontally", "split-h", func() { a.focusPane(p); a.split(false) }), tool(expandName, expandIcon, func() { a.focusPane(p); a.tabs[a.active].zoom = !a.tabs[a.active].zoom }), tool("Close", "close", func() { a.requestClosePane(p) }))
-	if p.attention {
+	if report.State == "" && p.attention {
 		head.Child(el.Div().Size(el.Dp(6)).Rounded(3).Bg(rgb(0xdc9b45)))
 	}
 	root.Child(head)
 	if p.term != nil {
 		frame := p.term.session.State()
+		if frame.Exited || p.orphan {
+			if b := a.recoveryButton(p); b != nil {
+				root.Child(b)
+			}
+		}
 		if frame.Exited {
 			root.Child(el.Div().Row().H(el.Dp(25)).NoShrink().Items(el.Center).Gap(8).Child(el.Text("Session ended · "+shortPath(frame.Dir)).TextSize(11).TextColor(colors.muted).Grow().MaxLines(1), el.Div().Role("button").Name("Restart ended session").Disabled(p.restarting).OnClick(func() { a.focusPane(p); a.restartFocused() }).Px(8).Py(3).Bg(colors.hover).Rounded(4).Child(el.Text("Restart").TextSize(11))))
 		}
@@ -437,7 +505,14 @@ func (c *chrome) Layout(gtx core.C) core.D {
 		radius = int(16 * sc)
 	}
 	colors := c.a.colors()
+	if c.a.glass() {
+		colors.top.A = c.a.prefs.Opacity / 9
+		colors.bottom.A = colors.top.A
+	}
 	paintChromeBackground(p, sz, radius, colors.top, colors.bottom)
+	if desktopChrome.trafficLights {
+		return core.D{Size: sz}
+	}
 	a := c.a
 	left := desktopChrome.hostLeft
 	hostClip := clip.Rect(image.Rect(int(left*sc), 0, int((left+desktopChrome.hostWidth())*sc), int(44*sc))).Push(gtx.Ops)

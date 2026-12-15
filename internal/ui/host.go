@@ -26,7 +26,7 @@ func (a *app) refreshHostStatus() {
 	a.hostStatusLoading = true
 	var sessions []backend.Session
 	seen := map[backend.Session]bool{}
-	for _, tab := range a.tabs {
+	for _, tab := range a.allTabs() {
 		tab.root.each(func(p *pane) {
 			if p.term != nil && !seen[p.term.session] {
 				seen[p.term.session] = true

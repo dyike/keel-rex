@@ -28,6 +28,7 @@ import (
 )
 
 type terminal struct {
+	images                 imageCache
 	visible                atomic.Bool // published by layout for the model observer
 	ime                    terminalIME
 	session                backend.Session
@@ -199,6 +200,19 @@ func (t *terminal) Layout(gtx core.C) core.D {
 			t.session.SendText(string(b), true)
 		case pointer.Event:
 			s := t.session
+			modifier := key.ModCtrl
+			if desktopChrome.trafficLights {
+				modifier = key.ModCommand
+			}
+			if e.Kind == pointer.Press && e.Buttons.Contain(pointer.ButtonPrimary) && e.Modifiers.Contain(modifier) {
+				col, row := int(e.Position.X/(cw*scale)), int(e.Position.Y/(ch*scale))
+				if col >= 0 && col < t.cols {
+					if link := linkAt(t.cells, t.cols, row*t.cols+col); link != "" {
+						openLink(link)
+						continue
+					}
+				}
+			}
 			mouse := s.State().Mouse
 			if mouse && !e.Modifiers.Contain(key.ModShift) && !t.selecting {
 				gtx.Execute(key.FocusCmd{Tag: t})
@@ -245,7 +259,7 @@ func (t *terminal) Layout(gtx core.C) core.D {
 				gtx.Execute(key.FocusCmd{Tag: t})
 				t.owner.focusPane(t.pane)
 				if e.Buttons.Contain(pointer.ButtonSecondary) {
-					t.owner.contextPane = t.pane
+					t.owner.paneMenu(t.pane)
 					continue
 				}
 				if e.Modifiers.Contain(key.ModShift) {
@@ -332,6 +346,7 @@ func (t *terminal) Layout(gtx core.C) core.D {
 	visible := frame.CursorVisible && !frame.Exited
 	p := painter{gtx, scale}
 	t.paintRows(gtx, scale, cw, ch, fontSize)
+	t.paintImages(gtx, frame.Images, cw*scale, ch*scale)
 	showCaret, nextBlink := t.caretBlink(gtx.Now, pos, visible && t.scroll == 0)
 	if !nextBlink.IsZero() {
 		gtx.Execute(op.InvalidateCmd{At: nextBlink})

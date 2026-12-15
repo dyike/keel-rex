@@ -11,7 +11,11 @@ import (
 )
 
 func (a *app) tabStripLayout(w float32) (gap, rowWidth, tabWidth float32) {
-	width := max(float32(0), desktopChrome.toolbarRight(w)-desktopChrome.tabsLeft()-82)
+	width := max(float32(0), desktopChrome.toolbarRight(w)-desktopChrome.tabsLeft()-117)
+	if desktopChrome.trafficLights {
+		// Keep a double-click target even when the tabs fill the strip.
+		width = max(0, width-40)
+	}
 	count := len(a.tabs)
 	if count == 0 {
 		return
@@ -42,7 +46,7 @@ func (a *app) renderTabs(cx *el.Context, root *el.DivEl, w float32) {
 	for index, tab := range a.tabs {
 		index, tab := index, tab
 		id := fmt.Sprintf("tab-%p", tab)
-		item := el.Div().ID(id).W(el.Dp(0)).Grow().H(el.Dp(30)).Row().Items(el.Center).Px(padding).Gap(contentGap).Rounded(16).Role("button").Name("Terminal tab " + fmt.Sprint(index+1) + " · " + a.tabLabel(tab)).OnClick(func() { a.activate(index) }).OnDoubleClick(func() { a.activate(index); a.startRename() }).OnContextMenu(func() { a.menuTab = tab }).Hover(func(s *el.Style) { s.Bg(hoverColor) })
+		item := el.Div().ID(id).W(el.Dp(0)).Grow().H(el.Dp(30)).Row().Items(el.Center).Px(padding).Gap(contentGap).Rounded(16).Role("button").Name("Terminal tab " + fmt.Sprint(index+1) + " · " + a.tabLabel(tab)).OnClick(func() { a.activate(index) }).OnDoubleClick(func() { a.activate(index); a.startRename() }).OnContextMenu(func() { a.tabMenu(tab) }).Hover(func(s *el.Style) { s.Bg(hoverColor) })
 		if index == a.active {
 			item.Bg(c.active)
 		}
@@ -51,8 +55,13 @@ func (a *app) renderTabs(cx *el.Context, root *el.DivEl, w float32) {
 			case el.DragStart:
 				a.draggingTab = tab
 				a.dragOrigin = e.X
+			case el.DragMove:
+				a.detachReady = e.Y < -12 || e.Y > e.H+20
 			case el.DragEnd:
-				if !e.Canceled && a.draggingTab == tab && tabWidth+gap > 0 && math.Abs(float64(e.X-a.dragOrigin)) > 8 {
+				a.detachReady = false
+				if !e.Canceled && a.draggingTab == tab && (e.Y < -12 || e.Y > e.H+20) {
+					a.detachTab(tab)
+				} else if !e.Canceled && a.draggingTab == tab && tabWidth+gap > 0 && math.Abs(float64(e.X-a.dragOrigin)) > 8 {
 					to := index + int(math.Round(float64((e.X-a.dragOrigin)/(tabWidth+gap))))
 					a.moveTab(tab, to)
 				}
@@ -87,13 +96,22 @@ func (a *app) renderTabs(cx *el.Context, root *el.DivEl, w float32) {
 		}
 		item.Child(label)
 		attention, busy := false, false
-		tab.root.each(func(p *pane) { attention = attention || p.attention; busy = busy || a.busy(p) })
+		var state string
+		tab.root.each(func(p *pane) {
+			if r := p.liveReport(); priority[r.State] > priority[state] {
+				state = r.State
+			}
+			attention = attention || p.attention
+			busy = busy || a.busy(p)
+		})
 		if cx.Hovered(id) && tabWidth >= 32 {
 			item.Child(el.Div().W(el.Dp(16)).H(el.Dp(20)).NoShrink().Role("button").Name("Close tab " + fmt.Sprint(index+1)).OnClick(func() { a.closeSpecificTab(tab) }).Child(el.Widget(core.Func(func(gtx core.C) core.D {
 				p := painter{gtx, gtx.Metric.PxPerDp}
 				p.symbol("close", 0, 2, 16, 16)
 				return core.D{Size: gtx.Constraints.Max}
 			}))))
+		} else if tabWidth >= 40 && state != "" {
+			item.Child(reportDot(state))
 		} else if tabWidth >= 40 && (attention || busy) {
 			color := green
 			if attention {

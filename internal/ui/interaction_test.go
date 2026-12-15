@@ -8,6 +8,7 @@ import (
 	"github.com/dyike/keel/gio/op"
 	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/window"
 	"image"
 	"testing"
 	"time"
@@ -61,5 +62,35 @@ func TestPointerTabReorderAndDividerDrag(t *testing.T) {
 	want := ratio + 120/float32(1057-16-8)
 	if got := first.root.ratio; got < want-.005 || got > want+.005 {
 		t.Fatalf("divider drifted while moving: got %f want %f", got, want)
+	}
+}
+
+func TestDragTabIntoNewWindow(t *testing.T) {
+	a := newApp(t.TempDir())
+	a.desktop = &desktop{active: a, windows: []*app{a}, seq: 1}
+	h := interactionView{view: &workspaceView{app: a, root: el.Root(a)}}
+	host := window.OpenHeadless(window.Options{Content: h.view, OnClose: a.close})
+	defer host.Close()
+	a.newTab()
+	tab := a.tabs[1]
+	session := tab.focus.term.session
+	h.render()
+	h.pointer(pointer.Press, 520, 22, time.Second, pointer.ButtonPrimary)
+	h.pointer(pointer.Move, 520, 128, 1200*time.Millisecond, pointer.ButtonPrimary)
+	if !a.detachReady {
+		t.Fatal("missing detach preview")
+	}
+	h.pointer(pointer.Release, 520, 128, 1400*time.Millisecond, 0)
+	if len(a.desktop.windows) != 2 || len(a.tabs) != 1 {
+		t.Fatal("downward drag did not open a second window")
+	}
+	other := a.desktop.windows[1]
+	if other.tabs[0] != tab || other.focused.term.session != session || other.focused.term.owner != other {
+		t.Fatal("lost terminal identity")
+	}
+	other.window.Close()
+	host.Render()
+	if len(a.tabs) != 2 || tab.focus.term.owner != a {
+		t.Fatal("window close did not return tab")
 	}
 }

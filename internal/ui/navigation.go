@@ -139,7 +139,7 @@ func (a *app) restartFocused() {
 			return
 		}
 		exists := false
-		for _, tab := range a.tabs {
+		for _, tab := range a.allTabs() {
 			exists = exists || containsPane(tab.root, p)
 		}
 		if !exists || p.git != nil {
@@ -149,6 +149,12 @@ func (a *app) restartFocused() {
 			a.notice = "Could not restart session: " + err.Error()
 			return
 		}
+		p.pending = nil
+		p.orphan = false
+		p.ssh = nil
+		p.agentRevision = 0
+		p.agent = ""
+		p.reports = nil
 		p.term.visible.Store(false)
 		p.term.releasePaint()
 		p.term.session.Close()
@@ -161,7 +167,7 @@ func (a *app) restartFocused() {
 			a.focusPane(p)
 		}
 	}
-	if a.dataDir == "" {
+	if a.dataDir == "" && (a.desktop == nil || a.desktop.windows[0].dataDir == "") {
 		rebuild(nil)
 		return
 	}
@@ -197,7 +203,9 @@ func programTitle(s backend.Session) string {
 	return program
 }
 func programIcon(s backend.Session) string {
-	title := programTitle(s)
+	return titleIcon(programTitle(s))
+}
+func titleIcon(title string) string {
 	if title == "Git Changes" {
 		return "git"
 	}
@@ -226,8 +234,9 @@ func programIcon(s backend.Session) string {
 // checkActivity marks background panes that need attention, and reports
 // whether a pane's dots changed: attention, or output that stopped.
 func (a *app) checkActivity() bool {
+	var events []func()
 	changed := false
-	for _, tab := range a.tabs {
+	for _, tab := range a.allTabs() {
 		tab.root.each(func(p *pane) {
 			if p.term == nil {
 				return
@@ -235,7 +244,7 @@ func (a *app) checkActivity() bool {
 			f := p.term.session.State()
 			visible := p == a.focused && (a.window == nil || a.window.Focused())
 			attention := p.attention
-			if !visible && (f.Bells > p.seenBells || p.lastProgram != "" && !backend.IsShellProgram(p.lastProgram) && p.lastProgram != f.Program && backend.IsShellProgram(f.Program)) {
+			if len(f.Reports) == 0 && !visible && (f.Bells > p.seenBells || p.lastProgram != "" && !backend.IsShellProgram(p.lastProgram) && p.lastProgram != f.Program && backend.IsShellProgram(f.Program)) {
 				if !p.attention {
 					a.notifyAttention(tab, p, "A background session needs attention")
 				}
@@ -245,6 +254,32 @@ func (a *app) checkActivity() bool {
 				p.seenBells = f.Bells
 				p.attention = false
 			}
+			if p.agentRevision != f.Revision || p.lastProgram != f.Program {
+				a.nameTask(tab, f)
+				status := ""
+				if len(f.Reports) > 0 {
+					status = a.trackReports(tab, p, f.Reports, visible)
+				} else {
+					hadReports := len(p.reports) > 0
+					if hadReports {
+						p.attention = false
+					}
+					p.reports = nil
+					status = agentStatus(f, p.lastProgram, "")
+					if status == "Running" {
+						status = agentStatus(f, p.lastProgram, p.term.session.Plain())
+					}
+					if !hadReports && status == "" && p.agent == "Completed" && backend.IsShellProgram(f.Program) {
+						status = p.agent
+					}
+				}
+				if status != p.agent && a.desktop != nil && a.desktop.ext != nil {
+					events = append(events, func() { a.event("status", p, status) })
+				}
+				changed = changed || status != p.agent
+				p.agent = status
+				p.agentRevision = f.Revision
+			}
 			changed = changed || p.lastProgram != f.Program
 			p.lastProgram = f.Program
 			if busy := a.busy(p); busy != p.wasBusy || attention != p.attention {
@@ -253,9 +288,20 @@ func (a *app) checkActivity() bool {
 			}
 		})
 	}
-	return changed
+	a.updateBadge()
+	if a.previousFocus != a.focused {
+		a.previousFocus = a.focused
+		a.event("focus", a.focused, "")
+	}
+	for _, fn := range events {
+		fn()
+	}
+	return changed || a.activityOpen
 }
 func (a *app) tabLabel(t *workspace) string {
+	if !t.customTitle && t.taskTitle != "" {
+		return t.taskTitle
+	}
 	if t.customTitle {
 		return t.title
 	}
@@ -306,5 +352,14 @@ func (a *app) busy(p *pane) bool {
 	if p == nil || p.term == nil {
 		return false
 	}
-	return time.Since(p.term.session.State().LastOutput) < 600*time.Millisecond
+	f := p.term.session.State()
+	if len(f.Reports) > 0 {
+		for _, v := range f.Reports {
+			if v.State == "working" {
+				return true
+			}
+		}
+		return false
+	}
+	return time.Since(f.LastOutput) < 600*time.Millisecond
 }

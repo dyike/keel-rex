@@ -91,7 +91,9 @@ func (a *app) overlays(cx *el.Context, w, h float32) {
 		return el.Div().W(el.Dp(min(width, max(float32(100), w-32)))).Bg(c.panel).TextColor(c.text).Border(1, c.border).Rounded(12).P(14).Gap(8)
 	}
 	modal := func(id string, content el.Element) { cx.Overlay(id, el.Modal(content).OnDismiss(a.closeOverlay)) }
-	if a.palette {
+	if a.sessionPicker {
+		a.sessionPopover(cx, w, h)
+	} else if a.palette {
 		if a.paletteFocus {
 			cx.Focus("command-query")
 			a.paletteFocus = false
@@ -105,24 +107,49 @@ func (a *app) overlays(cx *el.Context, w, h float32) {
 		a.paletteIndex = max(0, min(a.paletteIndex, len(rows)-1))
 		listHeight := min(float32(320), max(float32(64), h-200))
 		// Keep the 10dp scrollbar track and 2dp clearance outside the buttons.
+		if a.activityOpen {
+			listHeight = min(listHeight, max(64, float32(len(rows))*34))
+		}
 		list := el.Div().ID("command-results").H(el.Dp(listHeight)).ScrollY().Pr(12).Gap(2)
 		for i, row := range rows {
 			i, row := i, row
-			button := a.menuButton(row.Title, row.Hint, func() { a.closeOverlay(); row.Run() }).(*el.DivEl)
+			run := func() { a.closeOverlay(); row.Run() }
+			var button *el.DivEl
+			if a.activityOpen {
+				button = a.activityButton(row, run)
+			} else {
+				button = a.menuButton(row.Title, row.Hint, run).(*el.DivEl)
+			}
 			if i == a.paletteIndex {
 				button.Bg(c.hover)
 			}
 			list.Child(button)
 		}
 		if len(rows) == 0 {
-			list.Child(el.Text("No matching commands or panes").TextSize(12).TextColor(c.muted))
+			empty := "No matching commands or panes"
+			if a.activityOpen {
+				empty = "No matching tasks · Set up agents in Settings → Integrations"
+			}
+			list.Child(el.Text(empty).TextSize(12).TextColor(c.muted))
 		}
 		if a.paletteReveal != a.paletteIndex {
 			cx.ScrollIntoView("command-results", float32(a.paletteIndex)*34, float32(a.paletteIndex+1)*34)
 			a.paletteReveal = a.paletteIndex
 		}
-		footer := a.shortcutHint("↑↓ select · Enter run · Esc close")
-		content := panel(540).Child(el.Div().Row().Items(el.Center).Gap(9).Child(iconElement("search", 17), el.Input().ID("command-query").Bind(&a.query).Name("Command search").Placeholder("Search commands or panes…").OnSubmit(func(string) { a.runPaletteSelection() }).Grow().W(el.Dp(0))), list, footer)
+		name, prompt, help := "Command search", "Search commands or panes…", "↑↓ select · Enter run · Esc close"
+		if a.activityOpen {
+			name, prompt, help = "Agent activity", "Filter tasks by session, agent or status…", "↑↓ select · Enter focus pane · Esc close"
+		}
+		footer := a.shortcutHint(help)
+		content := panel(540)
+		if a.activityOpen {
+			count := fmt.Sprintf("%d tasks", len(rows))
+			if len(rows) == 1 {
+				count = "1 task"
+			}
+			content.Child(el.Div().Row().Items(el.Center).Gap(8).Child(iconElement("activity", 17), el.Text("Activity").TextSize(15).TextColor(c.text).Bold(), el.Div().Grow(), el.Text(count).TextSize(12).TextColor(c.muted)))
+		}
+		content.Child(el.Div().Row().Items(el.Center).Gap(9).Child(iconElement("search", 17), el.Input().ID("command-query").Bind(&a.query).Name(name).Placeholder(prompt).OnSubmit(func(string) { a.runPaletteSelection() }).Grow().W(el.Dp(0))), list, footer)
 		modal("command-palette", content)
 	}
 	if a.directoryOpen {
@@ -146,7 +173,17 @@ func (a *app) overlays(cx *el.Context, w, h float32) {
 		}
 		modal("open-directory", content)
 	}
-	if a.renameOpen {
+	if a.renameOpen && a.sessionEdit != "" {
+		if a.editFocus {
+			cx.Focus("session-name")
+			a.editFocus = false
+		}
+		content := panel(400).Child(el.Text(a.sessionEdit).Bold().TextSize(17), el.Input().ID("session-name").Name("Session name").Bind(&a.renameText).SelectOnFocus(true).Placeholder("Session name").OnSubmit(func(string) { a.saveSessionName() }), a.menuButton("Save session", "↩", a.saveSessionName))
+		if a.notice != "" {
+			content.Child(el.Text(a.notice).TextSize(12).TextColor(red))
+		}
+		modal("edit-session", content)
+	} else if a.renameOpen {
 		if a.editFocus {
 			cx.Focus("rename-tab")
 			a.editFocus = false
@@ -166,7 +203,7 @@ func (a *app) overlays(cx *el.Context, w, h float32) {
 				}
 			}
 			a.startRename()
-		}), a.menuButton("Move tab left", "", func() {
+		}), a.menuButton("Move to new window", "", func() { a.closeOverlay(); a.detachTab(tab) }), a.menuButton("Move tab left", "", func() {
 			a.closeOverlay()
 			for i, t := range a.tabs {
 				if t == tab {

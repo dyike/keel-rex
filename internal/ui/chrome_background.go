@@ -26,7 +26,7 @@ func paintChromeBackground(p painter, size image.Point, radius int, top, bottom 
 		for y := max(0, from); y < min(rows, to); y++ {
 			t := float32(y) / h
 			mix := func(a, b uint8) uint8 { return uint8(float32(a)*(1-t) + float32(b)*t) }
-			p.rect(0, float32(y), w, 1, 0, color.NRGBA{R: mix(top.R, bottom.R), G: mix(top.G, bottom.G), B: mix(top.B, bottom.B), A: 255})
+			p.rect(0, float32(y), w, 1, 0, color.NRGBA{R: mix(top.R, bottom.R), G: mix(top.G, bottom.G), B: mix(top.B, bottom.B), A: mix(top.A, bottom.A)})
 		}
 	}
 	if radius == 0 {

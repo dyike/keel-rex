@@ -41,6 +41,7 @@ type rowPaint struct {
 
 // rowKey is everything a row's drawing depends on.
 type rowKey struct {
+	face                 font.Typeface
 	version              uint64
 	cols                 int
 	cw, ch, size, scale  float32
@@ -72,6 +73,10 @@ func (t *terminal) paintRows(gtx core.C, scale, cw, ch, size float32) {
 	t.glyphRenderer.BeginFrame(theme.Material.Shaper)
 	for y := 0; y < t.rows; y++ {
 		key := rowKey{version: t.rowVersions[y], cols: t.cols, cw: cw, ch: ch, size: size, scale: scale, fg: fg, panel: panel, selection: selection, selLo: -1, selHi: -1}
+		key.face = terminalFontFace
+		if t.owner != nil && t.owner.prefs.Font != "" {
+			key.face = font.Typeface(t.owner.prefs.Font+", ") + terminalFontFace
+		}
 		key.adaptCodex = adaptCodex
 		key.shaper = theme.Material.Shaper
 		if start, end := (t.viewStart+y)*t.cols, (t.viewStart+y+1)*t.cols-1; selecting && hi >= start && lo <= end {
@@ -244,7 +249,7 @@ func (rp *rowPaint) prepareRun(cells []uv.Cell, x, y float32, key rowKey, c colo
 	}
 	sh := theme.Material.Shaper
 	px := key.size * key.scale
-	params := text.Parameters{Font: font.Font{Typeface: terminalFontFace + ", " + theme.EmojiFace, Weight: weight}, PxPerEm: fixed.Int26_6(px * 64), MaxWidth: 1 << 24}
+	params := text.Parameters{Font: font.Font{Typeface: key.face + ", " + theme.EmojiFace, Weight: weight}, PxPerEm: fixed.Int26_6(px * 64), MaxWidth: 1 << 24}
 	sh.LayoutString(params, b.String())
 	offset := len(rp.glyph)
 	gs := rp.glyph

@@ -35,12 +35,15 @@ func (a *app) notifyAttention(tab *workspace, p *pane, reason string) {
 			if a.closed {
 				return
 			}
-			for i, t := range a.tabs {
-				if t == tab && containsPane(t.root, p) {
-					a.activate(i)
-					a.focusPane(p)
-					a.window.Raise()
-					return
+			for _, g := range a.groups() {
+				for i, t := range g.tabs {
+					if t == tab && containsPane(t.root, p) {
+						a.switchSession(g.name)
+						a.activate(i)
+						a.focusPane(p)
+						a.window.Raise()
+						return
+					}
 				}
 			}
 		})

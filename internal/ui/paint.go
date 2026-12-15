@@ -40,6 +40,9 @@ func (p painter) label(s string, x, y, size float32, c color.NRGBA, mono, bold b
 	if mono {
 		fam = terminalFontFace
 	}
+	return p.faceLabel(s, x, y, size, c, fam, bold)
+}
+func (p painter) faceLabel(s string, x, y, size float32, c color.NRGBA, fam font.Typeface, bold bool) float32 {
 	fam += ", " + theme.EmojiFace
 	weight := font.Normal
 	if bold {

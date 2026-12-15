@@ -2,18 +2,28 @@ package ui
 
 import (
 	"encoding/json"
+	"github.com/dyike/keel-rex/internal/agents"
+	"github.com/dyike/keel-rex/internal/backend"
 	"os"
 	"path/filepath"
 )
 
 type savedPane struct {
-	ID                 int        `json:"id"`
-	Session, Dir, Kind string     `json:",omitempty"`
-	Vertical           bool       `json:",omitempty"`
-	Ratio              float32    `json:",omitempty"`
-	First, Second      *savedPane `json:",omitempty"`
+	Resume             *backend.Resume `json:",omitempty"`
+	SSH                *agents.SSH     `json:",omitempty"`
+	Orphan             bool            `json:",omitempty"`
+	ID                 int             `json:"id"`
+	Session, Dir, Kind string          `json:",omitempty"`
+	Vertical           bool            `json:",omitempty"`
+	Ratio              float32         `json:",omitempty"`
+	First, Second      *savedPane      `json:",omitempty"`
 }
 type savedTab struct {
+	Named        bool   `json:",omitempty"`
+	AutoName     bool   `json:",omitempty"`
+	TaskTitle    string `json:",omitempty"`
+	Group        string `json:",omitempty"`
+	Selected     bool   `json:",omitempty"`
 	Title        string
 	Custom, Zoom bool
 	Focus        int
@@ -31,6 +41,9 @@ func snapshotPane(p *pane) *savedPane {
 	out := &savedPane{ID: p.id, Vertical: p.vertical, Ratio: p.ratio, First: snapshotPane(p.first), Second: snapshotPane(p.second)}
 	if p.term != nil {
 		out.Kind = "terminal"
+		out.Resume = p.record()
+		out.SSH = p.ssh
+		out.Orphan = p.orphan
 		out.Dir = p.term.session.Directory()
 		out.Session = p.term.session.ID()
 	}
@@ -42,12 +55,21 @@ func snapshotPane(p *pane) *savedPane {
 }
 func (a *app) workspaceState() savedWorkspace {
 	state := savedWorkspace{Version: 1, Active: a.active}
-	for _, t := range a.tabs {
-		focus := 0
-		if t.focus != nil {
-			focus = t.focus.id
+	for _, g := range a.groups() {
+		for i, t := range g.tabs {
+			focus := 0
+			if t.focus != nil {
+				focus = t.focus.id
+			}
+			state.Tabs = append(state.Tabs, savedTab{TaskTitle: t.taskTitle, Named: g.named, AutoName: !g.named, Group: g.name, Selected: i == g.active, Title: t.title, Custom: t.customTitle, Zoom: t.zoom, Focus: focus, Root: snapshotPane(t.root)})
 		}
-		state.Tabs = append(state.Tabs, savedTab{t.title, t.customTitle, t.zoom, focus, snapshotPane(t.root)})
+	}
+	if a.desktop != nil && a.dataDir != "" {
+		for _, other := range a.desktop.windows {
+			if other != a {
+				state.Tabs = append(state.Tabs, other.workspaceState().Tabs...)
+			}
+		}
 	}
 	return state
 }
@@ -106,8 +128,11 @@ func (a *app) restoreWorkspace() bool {
 	if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || len(saved.Tabs) == 0 || len(saved.Tabs) > 100 {
 		return false
 	}
+	// Legacy layouts have no Group field. Keep all their tabs together.
+	groups := []tabSession{}
+	index := map[string]int{}
 	for _, t := range saved.Tabs {
-		tab := &workspace{title: t.Title, customTitle: t.Custom, zoom: t.Zoom}
+		tab := &workspace{taskTitle: t.TaskTitle, title: t.Title, customTitle: t.Custom, zoom: t.Zoom}
 		tab.root = a.restorePane(t.Root, 0)
 		if tab.root == nil {
 			continue
@@ -117,12 +142,28 @@ func (a *app) restoreWorkspace() bool {
 				tab.focus = p
 			}
 		})
-		a.tabs = append(a.tabs, tab)
+		name := t.Group
+		if name == "" {
+			name = a.currentSession().name
+		}
+		i, ok := index[name]
+		if !ok {
+			i = len(groups)
+			index[name] = i
+			groups = append(groups, tabSession{name: name, named: t.Named || (!t.AutoName && name != filepath.Base(a.cwd))})
+		}
+		g := &groups[i]
+		if t.Selected {
+			g.active = len(g.tabs)
+		}
+		g.tabs = append(g.tabs, tab)
 	}
-	if len(a.tabs) == 0 {
+	if len(groups) == 0 {
 		return false
 	}
-	a.activate(max(0, min(saved.Active, len(a.tabs)-1)))
+	groups[0].active = max(0, min(saved.Active, len(groups[0].tabs)-1))
+	a.inactive = groups[1:]
+	a.resume(groups[0])
 	return true
 }
 func (a *app) restorePane(saved *savedPane, depth int) *pane {
@@ -151,7 +192,13 @@ func (a *app) restorePane(saved *savedPane, depth int) *pane {
 		p.git.refresh()
 		return p
 	}
+	p.ssh = saved.SSH
+	p.orphan = saved.Orphan
 	s, e := a.backendService().Open(saved.Session, dir)
+	if (e != nil || p.orphan || s.State().Exited) && (saved.Resume != nil || p.ssh != nil) {
+		p.pending = saved.Resume
+		p.orphan = p.orphan || e != nil
+	}
 	if e != nil {
 		s, e = a.backendService().Open("", dir)
 	}

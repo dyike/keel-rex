@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+var checkAppearanceGeometry func()
+
 func init() {
 	for _, arg := range os.Args[1:] {
 		if arg == "-server" {
@@ -102,6 +104,24 @@ func init() {
 				panic(fmt.Sprintf("AppKit icon differs from configured artwork: %.5f", average))
 			}
 			fmt.Printf("Native Dock icon matches keel.json: %dx%d, difference %.6f\n", actual.Bounds().Dx(), actual.Bounds().Dy(), average)
+		}
+		if os.Getenv("REX_DESKTOP_QA") == "1" {
+			for _, cmd := range []string{"sidebar", "settings", "new-window", "quick"} {
+				window.NativeQAActivateMenu(cmd)
+				time.Sleep(650 * time.Millisecond)
+			}
+			if checkAppearanceGeometry != nil {
+				checkAppearanceGeometry()
+			}
+			for _, name := range []string{"Rex Settings", "Rex · Workspace 2", "Rex · Quick Terminal"} {
+				state := window.NativeQAWindowFocus(name)
+				fmt.Println(name, state)
+				if !state.Visible || !state.FramePresented || !state.MaterialInstalled {
+					panic("missing native window: " + name)
+				}
+			}
+			core.Update(func() { applicationApp.endAll() })
+			return
 		}
 		for _, command := range []string{"new-tab", "split-right", "split-down", "palette"} {
 			if command == "palette" && os.Getenv("REX_IME_QA") == "1" {

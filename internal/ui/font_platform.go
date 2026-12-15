@@ -69,7 +69,7 @@ func darwinFontFiles(library string) []string {
 	}
 	// The system font scanner can omit the Braille family used by npm's
 	// spinner. Register these small symbol fonts explicitly, like the CJK face.
-	for _, name := range []string{"Menlo.ttc", "HelveticaNeue.ttc", "Apple Symbols.ttf", "Apple Braille.ttf"} {
+	for _, name := range []string{"Menlo.ttc", "Monaco.ttf", "Courier.ttc", "HelveticaNeue.ttc", "Apple Symbols.ttf", "Apple Braille.ttf"} {
 		add(filepath.Join(library, "Fonts", name))
 	}
 	for _, name := range []string{"PingFang.ttc", "Supplemental/PingFang.ttc"} {

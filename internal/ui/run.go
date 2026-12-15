@@ -74,9 +74,15 @@ func Run(options Options) {
 		}
 		// The session server starts and the workspace opens while AppKit
 		// starts and opens the window; the first frame waits for them.
+		if dir, e := filepath.Abs(*stateDir); e == nil {
+			*stateDir = dir
+		}
 		service := options.Service
 		if service == nil {
-			service = backend.NewService(*stateDir)
+			service = backend.NewDesktopService(*stateDir)
+		}
+		if err := linkCLI(*stateDir); err != nil {
+			log.Printf("rex CLI: %v", err)
 		}
 		a = newAppShellWithService(abs, *stateDir, service)
 		workspace = make(chan error, 1)
@@ -85,6 +91,9 @@ func Run(options Options) {
 			mark("server")
 			if e == nil {
 				a.openWorkspace()
+				if svc, ok := service.(*backend.DesktopService); ok && svc.LegacySessions() {
+					a.notice = "Older terminals keep their running processes. Open a new tab for agent status and progress."
+				}
 			}
 			mark("app")
 			workspace <- e
@@ -100,7 +109,9 @@ func Run(options Options) {
 		}
 		return
 	}
-	a.window = window.Open(desktopChrome.windowOptions(window.Options{Title: fmt.Sprintf("Rex · %s", filepath.Base(abs)), Width: a.prefs.WindowWidth, Height: a.prefs.WindowHeight, MinWidth: 800, MinHeight: 480, OnResize: a.rememberWindowSize, Content: root, OnClose: a.close}))
+	a.desktop = &desktop{windows: []*app{a}, active: a, seq: 1}
+	a.windowTitle = fmt.Sprintf("Rex · %s", filepath.Base(abs))
+	a.window = window.Open(desktopChrome.windowOptions(window.Options{Title: a.windowTitle, Width: a.prefs.WindowWidth, Height: a.prefs.WindowHeight, MinWidth: 800, MinHeight: 480, OnResize: a.rememberWindowSize, Content: root, OnClose: a.close}))
 	mark("window.Open")
 	// The first frame waits for the fonts and the workspace, so it draws
 	// with them.
@@ -110,8 +121,16 @@ func Run(options Options) {
 			if e := <-workspace; e != nil {
 				log.Fatal(e)
 			}
+			a.reloadLua()
 		}
 	})
+	if workspace != nil {
+		if ln, err := a.listenControl(*stateDir); err != nil {
+			log.Printf("workspace control: %v", err)
+		} else {
+			defer ln.Close()
+		}
+	}
 	installApplicationMenu(a)
 	if a.prefs.Notifications {
 		a.enableNotifications()

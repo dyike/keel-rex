@@ -100,14 +100,26 @@ func (a *app) renderHeader(cx *el.Context, root *el.DivEl, w float32) {
 		}
 		return b
 	}
+	if desktopChrome.trafficLights && a.prefs.Sidebar {
+		a.sidebarToolbar(root)
+		return
+	}
 	if desktopChrome.trafficLights || desktopChrome.windowControls {
 		// Keep native drag areas outside the host chip, tabs and toolbar buttons.
-		rails := []paneRect{{0, 0, w, 5}, {0, 41, w, 5}, {78, 5, 11, 36}}
+		_, rowWidth, _ := a.tabStripLayout(w)
+		blankLeft := desktopChrome.tabsLeft() + rowWidth + 6
+		blankWidth := max(float32(0), desktopChrome.toolbarRight(w)-117-blankLeft)
+		railWidth := w
 		if desktopChrome.windowControls {
-			_, rowWidth, _ := a.tabStripLayout(w)
-			blankLeft := desktopChrome.tabsLeft() + rowWidth + 6
-			blankWidth := max(float32(0), desktopChrome.toolbarRight(w)-82-blankLeft)
-			rails = []paneRect{{0, 0, w - 132, 5}, {0, 41, w - 132, 5}, {blankLeft, 5, blankWidth, 36}}
+			railWidth -= 132
+		}
+		rails := []paneRect{{0, 0, railWidth, 5}, {0, 41, railWidth, 5}, {blankLeft, 5, blankWidth, 36}}
+		if desktopChrome.trafficLights {
+			rails = append(rails, paneRect{78, 5, 11, 36})
+			// AppKit handles title-bar double clicks according to System Settings.
+			if win := core.CurrentWindow(); win != nil && blankWidth > 0 {
+				win.TitleBarArea(blankLeft, 0, blankWidth, 46)
+			}
 		}
 		for _, rail := range rails {
 			if rail.W <= 0 {
@@ -123,9 +135,14 @@ func (a *app) renderHeader(cx *el.Context, root *el.DivEl, w float32) {
 	}
 
 	a.renderTabs(cx, root, w)
-	root.Child(el.Div().ID("host-chip").Absolute().Left(desktopChrome.hostLeft).Top(5).W(el.Dp(desktopChrome.hostWidth())).H(el.Dp(34)).Role("button").Name("Host information").OnClick(a.toggleHostInfo))
+	if desktopChrome.trafficLights {
+		root.Child(a.railButton("Show sidebar", "columns-2", desktopChrome.hostLeft, func() { a.runCommand("sidebar") }))
+		root.Child(el.Div().ID("host-chip").Absolute().Left(desktopChrome.hostLeft+30).Top(7).H(el.Dp(30)).W(el.Dp(desktopChrome.hostWidth()-32)).Row().Gap(4).Items(el.Center).Rounded(8).Px(5).Hover(func(s *el.Style) { s.Bg(a.colors().hover) }).Role("button").Name("Switch session").OnClick(a.showSessionList).OnContextMenu(a.showSessionOptions).Child(el.Div().Grow().W(el.Dp(0)).Child(el.Text(a.currentSession().name).TextSize(12).MaxLines(1).Bold().TextColor(a.colors().text)), iconElement("chevron-down", 12)))
+	} else {
+		root.Child(el.Div().ID("host-chip").Absolute().Left(desktopChrome.hostLeft).Top(5).W(el.Dp(desktopChrome.hostWidth())).H(el.Dp(34)).Role("button").Name("Host information").OnClick(a.toggleHostInfo))
+	}
 	toolbarRight := desktopChrome.toolbarRight(w)
-	root.Child(button("New terminal tab", toolbarRight-37, 9, 28, 27, a.newTab), button("Command palette", toolbarRight-72, 9, 29, 27, a.openPalette))
+	root.Child(a.railButton("Agent activity", "activity", toolbarRight-107, a.openActivity), button("New terminal tab", toolbarRight-37, 9, 28, 27, a.newTab), button("Command palette", toolbarRight-72, 9, 29, 27, a.openPalette))
 	if desktopChrome.windowControls {
 		a.renderWindowControls(cx, root, w)
 	}

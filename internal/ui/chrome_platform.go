@@ -33,6 +33,9 @@ func (c platformChrome) hostWidth() float32 {
 	if c.windowControls {
 		return 160
 	}
+	if c.trafficLights {
+		return 150
+	}
 	return 110
 }
 
@@ -53,6 +56,7 @@ func (c platformChrome) windowOptions(options window.Options) window.Options {
 		options.MenuDisplay = window.MenuDisplayHidden
 	}
 	if c.trafficLights {
+		options.Glass = &window.GlassOptions{Style: window.GlassClear}
 		options.TrafficLightLayout = &window.TrafficLightLayout{Height: 44, Left: 15, Spacing: 23}
 	} else {
 		options.TrafficLightLayout = nil
