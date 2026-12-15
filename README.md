@@ -5,7 +5,7 @@
 直接打开 `dist/Rex Keel.app`，或在项目目录运行：
 
 ```sh
-keel run -- -dir /path/to/project
+CGO_ENABLED=0 keel run -- -dir /path/to/project
 ```
 
 Windows 在 PowerShell 中运行 `go run .`。需要 Go 1.26 和 [Windows 10 1809 或更新版本](https://learn.microsoft.com/en-us/windows/console/createpseudoconsole)；默认使用 `pwsh.exe`，未安装时依次选择 `powershell.exe`、`COMSPEC` 和 `cmd.exe`。后台服务使用 Windows 文件锁和独立进程，终端使用 ConPTY；界面加载 Segoe UI、Consolas 和可用的微软雅黑，缺失字体时使用 Go 字体。macOS 保留 `SHELL` 指定的自定义路径；当它为空、`/bin/bash` 或 `/bin/sh` 时，自动读取账号配置的登录 shell，避免 Finder 启动 App 时误用系统 bash。新会话的 `SHELL` 同步为实际选择的路径；已有会话继续保留原环境。
@@ -17,7 +17,7 @@ Windows 在 PowerShell 中运行 `go run .`。需要 Go 1.26 和 [Windows 10 180
 - 按 ⇧⌘N 新建窗口。将标签向下拖到出现蓝色提示时松开，或在标签右键菜单中选择 Move to new window，原有进程会继续运行。横向拖动可排序，双击标签可改名。双击顶部空白区执行 macOS 设置的标题栏操作。
 - 点击顶部会话名直接切换，右键可重命名或关闭。按 ⌘N 立即新建会话，按 ⌘K 搜索，输入新名称后按 ⌘N 可直接创建命名会话。每个会话保留独立的标签、分屏、焦点和运行中的程序。旧版标签会归入同一个会话。按 ⌘B 在标签栏和侧边栏之间切换。悬停侧栏分组标题，点击 Move out 将整个工作区移到独立窗口。关闭一个窗口时，标签会并入仍打开的窗口。退出后再次启动时，所有标签在一个窗口内恢复。
 - 按 ⌘, 打开 Settings，选择配色、外观、终端字体、字号和面板不透明度。Appearance 页中 Glass 的 Clear 档透明度最高，Solid 为不透明。快捷键栏使用 `mod+shift+y` 这样的写法，`mod` 表示 Command。回车保存，Reset shortcuts 恢复默认绑定。
-- 在命令面板中选择 Quick Terminal 打开快捷终端。Settings → Terminal 中的 Global ⌃⌥Space 默认关闭，开启后可用 Control + Option + Space 在其他应用中呼出或收起快捷终端。原生右键菜单、全局热键和 Finder 文件拖入需要启用 cgo 的 macOS 构建。
+- 在命令面板中选择 Quick Terminal 打开快捷终端。Settings → Terminal 中的 Global ⌃⌥Space 默认关闭，开启后可用 Control + Option + Space 在其他应用中呼出或收起快捷终端。macOS 版通过 Keel 注册全局热键，使用 purego 调用 AppKit 实现原生菜单和 Finder 文件拖入，均支持 `CGO_ENABLED=0`。
 - 把文件拖到终端面板可插入带引号的路径。按住 ⌘ 点击 HTTP(S) 网址或 OSC 8 网页链接可在默认浏览器打开。
 - 内联图片支持 iTerm2 OSC 1337 单段 `File=inline=1`，可显示 PNG、JPEG 和 GIF 首帧。单张图片的 Base64 数据最多 3 MiB，像素总数最多 4194304，每个会话最多保留最近 8 张，并受总缓存限制。不支持 Kitty 和 Sixel。已经运行的旧版会话服务需更新后才能解析图片。
 
@@ -225,16 +225,18 @@ go run . -end-sessions
 
 需要 Go 1.26；macOS 还需要 Xcode Command Line Tools。Keel 依赖固定为正式发布的 v0.6.5，构建不需要同级 Keel 仓库。macOS 的 `keel run` 使用带图标资源的临时应用包，退出时清理；热重载和 `-watch=false` 使用同一启动方式。
 
+macOS 零 CGO 打包请运行 `./tools/build-macos.sh`。Keel v0.6.5 的 macOS 打包器会强制开启 CGO，项目脚本读取 `keel.json`，直接编译并检查二进制的 `CGO_ENABLED=0` 标记，再用系统工具生成图标并完成本机签名。
+
 `go tool keel` 使用 `go.mod` 固定的 CLI 版本。本地修改 Keel CLI 后，在 Keel 仓库执行 `go install ./cmd/keel`，再在本项目运行 `keel run`。
 
 终端保留格子排布和行缓存，字形图片、位置处理与复杂文字回退通过 Keel 的 `theme.GlyphRenderer` 完成。关闭面板、重启会话、转为 Git 面板或关闭窗口时释放绘制资源。[滚动渲染基准](tools/bench/README.md#终端渲染回归)记录 CPU、Go 堆和物理内存，公共缓存回归位于 Keel 的 `ui/theme`。
 
 ```sh
-go test -race ./...
-go vet ./...
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go vet ./...
 python3 tools/qa_workspace.py
 REX_QA_STANDALONE_SERVER=1 REX_QA_DIR=/tmp/rex-qa python3 tools/qa_workspace.py
-go tool keel build -target darwin -arch arm64 -o dist
+./tools/build-macos.sh
 ```
 
 `REX_QA_STANDALONE_SERVER=1` 让回归脚本构建并使用独立服务；`REX_QA_DIR` 指定截图输出目录。UI 回归测试位于 `internal/ui`，PTY、通信和性能测试位于 `internal/backend`；依赖回归测试会阻止独立服务引入 UI 包。

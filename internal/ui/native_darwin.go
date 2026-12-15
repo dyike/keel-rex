@@ -1,89 +1,171 @@
-//go:build darwin && cgo
-
 package ui
 
-/*
-#cgo LDFLAGS: -framework Cocoa -framework Carbon
-#include <stdlib.h>
-void rexAppearance(int);
-void rexAgentFeedback(int);
-void rexFixSettingsSize(int,int);
-void rexAttach(char*);
-void rexToggle(char*);
-void rexHotkey(int);
-void rexMenu(char*,uintptr_t);
-*/
-import "C"
 import (
-	"github.com/dyike/keel/ui/core"
 	"os"
-	"runtime/cgo"
+	"strconv"
 	"strings"
-	"unsafe"
+	"sync"
+
+	"github.com/dyike/keel/native/hotkey"
+	"github.com/dyike/keel/ui/core"
+	"github.com/ebitengine/purego/objc"
 )
 
 const nativeAvailable = true
 
 func installNative(a *app) {
-	title := C.CString(a.windowTitle)
-	defer C.free(unsafe.Pointer(title))
-	C.rexAttach(title)
+	title := a.windowTitle
+	onMain(func() {
+		w := nativeWindow(title)
+		if w == 0 {
+			return
+		}
+		attachWindow(w)
+		if title == "Rex · Quick Terminal" {
+			send(w, "setLevel:", 3)                                            // NSFloatingWindowLevel
+			send(w, "setCollectionBehavior:", send(w, "collectionBehavior")|2) // MoveToActiveSpace
+			raiseQuick(w)
+		}
+	})
 	nativeAppearance(a.prefs.Appearance)
 	if a.prefs.Hotkey {
 		setHotkey(true)
 	}
 }
+
+func raiseQuick(w objc.ID) {
+	send(nsApp(), "activateIgnoringOtherApps:", true)
+	send(w, "makeKeyAndOrderFront:", 0)
+}
+
 func toggleQuick(name string) bool {
-	title := C.CString(name)
-	defer C.free(unsafe.Pointer(title))
-	C.rexToggle(title)
+	onMain(func() {
+		w := nativeWindow(name)
+		if w == 0 {
+			return
+		}
+		if send(w, "isKeyWindow") != 0 && send(nsApp(), "isActive") != 0 {
+			send(w, "orderOut:", 0)
+		} else {
+			raiseQuick(w)
+		}
+	})
 	return true
 }
+
+// Owned by the main queue, shared across workspace windows.
+var unregisterQuick func() error
+
 func setHotkey(enable bool) {
-	if enable {
-		C.rexHotkey(1)
-	} else {
-		C.rexHotkey(0)
-	}
-}
-func nativeMenu(items []string, fn func(int)) bool {
-	s := C.CString(strings.Join(items, "\n"))
-	defer C.free(unsafe.Pointer(s))
-	C.rexMenu(s, C.uintptr_t(cgo.NewHandle(fn)))
-	return true
-}
-
-//export rexChosen
-func rexChosen(h C.uintptr_t, n C.int) {
-	handle := cgo.Handle(h)
-	fn := handle.Value().(func(int))
-	handle.Delete()
-	if n >= 0 {
-		go core.Update(func() { fn(int(n)) })
-	}
-}
-
-//export rexShortcut
-func rexShortcut(code C.int) {
-	go core.Update(func() {
-		if applicationApp == nil {
+	onMain(func() {
+		if unregisterQuick != nil {
+			if !enable {
+				_ = unregisterQuick()
+				unregisterQuick = nil
+			}
 			return
 		}
-		a := applicationApp.target()
-		if code != 0 {
-			a.prefs.Hotkey = false
-			a.savePreferences()
-			a.notice = "Quick Terminal shortcut unavailable"
+		if !enable {
 			return
 		}
-		a.quickTerminal()
+		var err error
+		unregisterQuick, err = hotkey.Register("ctrl+option+space", func() {
+			core.Update(func() {
+				if applicationApp != nil {
+					applicationApp.target().quickTerminal()
+				}
+			})
+		})
+		if err != nil {
+			go core.Update(func() {
+				if applicationApp == nil {
+					return
+				}
+				a := applicationApp.target()
+				a.prefs.Hotkey = false
+				a.savePreferences()
+				a.notice = "Quick Terminal shortcut unavailable"
+			})
+		}
 	})
 }
 
-//export rexFiles
-func rexFiles(title, paths *C.char, x, y C.double) {
-	name := C.GoString(title)
-	text := quotePaths(strings.Split(C.GoString(paths), "\n"))
+// Gio shares its delegate class across windows. Register the callbacks once.
+var installDelegate sync.Once
+
+func attachWindow(w objc.ID) {
+	delegate := send(w, "delegate")
+	installDelegate.Do(func() {
+		c := delegate.Class()
+		c.AddMethod(objc.RegisterName("draggingEntered:"), objc.NewIMP(func(_ objc.ID, _ objc.SEL, _ objc.ID) uintptr { return 1 }), "Q@:@")
+		c.AddMethod(objc.RegisterName("performDragOperation:"), objc.NewIMP(dropFiles), "B@:@")
+		c.AddMethod(objc.RegisterName("rexResizeStart:"), objc.NewIMP(func(_ objc.ID, _ objc.SEL, n objc.ID) { setDrawables(send(n, "object"), true) }), "v@:@")
+		c.AddMethod(objc.RegisterName("rexResizeEnd:"), objc.NewIMP(func(_ objc.ID, _ objc.SEL, n objc.ID) { setDrawables(send(n, "object"), false) }), "v@:@")
+	})
+	center := send(class("NSNotificationCenter"), "defaultCenter")
+	for selector, name := range map[string]string{"rexResizeStart:": "NSWindowWillStartLiveResizeNotification", "rexResizeEnd:": "NSWindowDidEndLiveResizeNotification"} {
+		send(center, "addObserver:selector:name:object:", delegate, objc.RegisterName(selector), ns(name), w)
+	}
+	setDrawables(w, send(w, "inLiveResize") != 0)
+	send(w, "registerForDraggedTypes:", send(class("NSArray"), "arrayWithObject:", ns("public.file-url")))
+}
+
+func metalLayer(view objc.ID) objc.ID {
+	layer := send(view, "layer")
+	if send(layer, "isKindOfClass:", class("CAMetalLayer")) != 0 {
+		return layer
+	}
+	for child := range objects(send(view, "subviews")) {
+		if l := metalLayer(child); l != 0 {
+			return l
+		}
+	}
+	return 0
+}
+
+// Keep the third full-size Retina surface only while AppKit may hold two
+// presentations in a single live resize transaction.
+func setDrawables(w objc.ID, resizing bool) {
+	layer := metalLayer(send(w, "contentView"))
+	count := objc.ID(2)
+	if resizing {
+		count = 3
+	}
+	if layer != 0 && send(layer, "maximumDrawableCount") != count {
+		send(layer, "setMaximumDrawableCount:", count)
+	}
+}
+
+func dropFiles(_ objc.ID, _ objc.SEL, info objc.ID) bool {
+	w := send(info, "draggingDestinationWindow")
+	location := objc.Send[nsPoint](info, objc.RegisterName("draggingLocation"))
+	bounds := objc.Send[nsRect](send(w, "contentView"), objc.RegisterName("bounds"))
+	paths := droppedPaths(send(info, "draggingPasteboard"))
+	if len(paths) == 0 {
+		return false
+	}
+	insertFiles(goString(send(w, "title")), quotePaths(paths), location.X, bounds.Size.Height-location.Y)
+	return true
+}
+
+func droppedPaths(board objc.ID) []string {
+	classes := send(class("NSArray"), "arrayWithObject:", class("NSURL"))
+	opts := send(class("NSDictionary"), "dictionaryWithObject:forKey:", send(class("NSNumber"), "numberWithBool:", true), ns("NSPasteboardURLReadingFileURLsOnlyKey"))
+	urls := send(board, "readObjectsForClasses:options:", classes, opts)
+	var paths []string
+	for u := range objects(urls) {
+		if send(u, "isFileURL") == 0 {
+			continue
+		}
+		path := goString(send(u, "path"))
+		if path != "" && !strings.ContainsAny(path, "\n\r\v\f\u0085\u2028\u2029") {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func insertFiles(name, text string, x, y float64) {
 	go core.Update(func() {
 		if applicationApp == nil || text == "" {
 			return
@@ -104,24 +186,63 @@ func rexFiles(title, paths *C.char, x, y C.double) {
 	})
 }
 
+// Limit appearance changes to content views. Changing NSApp.appearance
+// briefly moves the traffic lights during the title bar layout.
 func nativeAppearance(value string) {
 	if os.Getenv("KEEL_HEADLESS") == "1" {
 		return
 	}
-	var mode C.int
-	switch value {
-	case "light":
-		mode = 1
-	case "dark":
-		mode = 2
-	}
-	C.rexAppearance(mode)
+	onMain(func() {
+		var appearance objc.ID
+		switch value {
+		case "light":
+			appearance = send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameAqua"))
+		case "dark":
+			appearance = send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameDarkAqua"))
+		}
+		for w := range objects(send(nsApp(), "windows")) {
+			title := goString(send(w, "title"))
+			if strings.HasPrefix(title, "Rex · ") || title == "Rex Settings" {
+				send(send(w, "contentView"), "setAppearance:", appearance)
+			}
+		}
+	})
 }
 
 func fixSettingsSize(width, height int) {
-	if os.Getenv("KEEL_HEADLESS") != "1" {
-		C.rexFixSettingsSize(C.int(width), C.int(height))
+	if os.Getenv("KEEL_HEADLESS") == "1" {
+		return
 	}
+	onMain(func() {
+		w := nativeWindow("Rex Settings")
+		if w == 0 {
+			return
+		}
+		const (
+			resizable         = 1 << 3
+			fullScreenPrimary = 1 << 7
+			fullScreenNone    = 1 << 9
+		)
+		send(w, "setStyleMask:", send(w, "styleMask")&^resizable)
+		send(w, "setCollectionBehavior:", send(w, "collectionBehavior")&^fullScreenPrimary|fullScreenNone)
+		size := nsSize{float64(width), float64(height)}
+		for _, setter := range []string{"setContentMinSize:", "setContentMaxSize:", "setContentSize:"} {
+			send(w, setter, size)
+		}
+		send(send(w, "standardWindowButton:", 2), "setEnabled:", false)
+	})
 }
-func agentBadge(n int) { C.rexAgentFeedback(C.int(n)) }
-func agentChime()      { C.rexAgentFeedback(-1) }
+
+func agentBadge(n int) {
+	onMain(func() {
+		var label objc.ID
+		if n > 0 {
+			label = ns(strconv.Itoa(n))
+		}
+		send(send(nsApp(), "dockTile"), "setBadgeLabel:", label)
+	})
+}
+
+func agentChime() {
+	onMain(func() { send(send(class("NSSound"), "soundNamed:", ns("Glass")), "play") })
+}
