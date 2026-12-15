@@ -3,11 +3,13 @@ package main
 
 import (
 	"flag"
+	"github.com/dyike/keel-rex/internal/agents"
 	"github.com/dyike/keel-rex/internal/backend"
 	"github.com/dyike/keel-rex/internal/ui"
 	"log"
 	"os"
 	"runtime/debug"
+	"strings"
 )
 
 func main() {
@@ -15,6 +17,12 @@ func main() {
 	// screen/transport data sooner, while respecting an explicit user setting.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(50)
+	}
+	if len(os.Args) > 1 && (!strings.HasPrefix(os.Args[1], "-") || os.Args[1] == "--help" && os.Getenv("REX_BLOCK") != "") {
+		if err := agents.CLI(os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	options := ui.Options{}
 	flag.StringVar(&options.Directory, "dir", "", "Initial working directory")
@@ -35,7 +43,7 @@ func main() {
 		}
 		service := backend.NewService(dir)
 		if *end {
-			if err := service.Shutdown(); err != nil {
+			if err := backend.NewDesktopService(dir).Shutdown(); err != nil {
 				log.Fatal(err)
 			}
 			log.Print("all sessions ended; session service stopped")
