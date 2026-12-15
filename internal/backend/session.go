@@ -17,9 +17,16 @@ import (
 )
 
 type session struct {
-	appearance string
-	remote     *remoteSession
-	frame      Frame
+	output      []byte
+	truncated   bool
+	token, task string
+	resume      *Resume
+	exitCode    int
+	reportID    uint64
+	reports     []ProgramStatus
+	appearance  string
+	remote      *remoteSession
+	frame       Frame
 	// A remote session's screen: the cells of the last update, a version per
 	// row that changes with the row, and why the connection ended.
 	grid        []uv.Cell
@@ -28,6 +35,8 @@ type session struct {
 	lost        string
 	// localVersion counts the row versions syncRows gives a local session.
 	localVersion   uint64
+	images         *ImageSet
+	imageID        uint64
 	revision       uint64
 	lastOutput     time.Time
 	processChecked time.Time
@@ -59,6 +68,9 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 	shell := defaultCommand[0]
 	s := &session{cwd: dir, title: filepath.Base(shell), cols: 80, rows: 24, cursorVisible: true, revision: 1, done: make(chan struct{}), inputDone: make(chan struct{})}
 	s.emu = vt.NewEmulator(80, 24)
+	s.installStatus()
+	s.installResume()
+	s.emu.RegisterOscHandler(1337, s.inlineFile)
 	// History is kept to 10000 lines, and to 8 MB packed: richly colored
 	// output takes more per line.
 	history := options.HistoryLines
@@ -92,7 +104,10 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 	s.program = programName(s.cmd.Path)
 	s.title = s.program
 	s.cmd.Dir = dir
-	s.cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=RexKeel", "TERM_PROGRAM_VERSION=0.3.0")
+	s.cmd.Env = append(os.Environ(), "OSC7577_TOKEN="+s.token, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=RexKeel", "TERM_PROGRAM_VERSION=0.3.0")
+	if options.serverDir != "" {
+		s.cmd.Env = append(s.cmd.Env, "REX_SERVER="+options.serverDir, "REX_BLOCK="+options.blockID, "PATH="+filepath.Join(WorkspaceDirectory(options.serverDir), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	if len(command) == 0 && runtime.GOOS != "windows" {
 		s.cmd.Env = append(s.cmd.Env, "SHELL="+shell)
 	}
@@ -155,6 +170,13 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 				}
 			}
 			s.mu.Lock()
+			if options.capture {
+				n := min(len(batch), (1<<20)-len(s.output))
+				s.output = append(s.output, batch[:n]...)
+				if n < len(batch) {
+					s.truncated = true
+				}
+			}
 			s.emu.Write(batch)
 			s.revision++
 			s.lastOutput = time.Now()
@@ -167,6 +189,13 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 		e := m.Wait()
 		s.mu.Lock()
 		s.exited = true
+		if e != nil {
+			s.exitCode = -1
+			if ee, ok := e.(*exec.ExitError); ok {
+				s.exitCode = ee.ExitCode()
+			}
+		}
+		s.endActivity()
 		s.revision++
 		if !s.closed {
 			msg := "\r\n[Session ended]"

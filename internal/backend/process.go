@@ -47,7 +47,7 @@ func identifyCLI(name string, args []string) string {
 		return name
 	}
 	executable := filepath.Base(args[0])
-	if executable == "codex" || executable == "claude" {
+	if executable == "pi" || executable == "opencode" || executable == "codex" || executable == "claude" {
 		return executable
 	}
 	if !runtimeProgramName(name) {
@@ -67,6 +67,9 @@ func identifyCLI(name string, args []string) string {
 		}
 		script := filepath.ToSlash(arg)
 		base := filepath.Base(script)
+		if base == "pi" || base == "opencode" {
+			return base
+		}
 		if base == "codex" || strings.Contains(script, "/@openai/codex/") {
 			return "codex"
 		}

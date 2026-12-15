@@ -141,9 +141,11 @@ var _ WorkspaceService = (*Service)(nil)
 
 // SessionOptions configures a PTY and its retained history.
 type SessionOptions struct {
-	Directory    string
-	Command      []string
-	HistoryLines int
+	capture            bool
+	serverDir, blockID string
+	Directory          string
+	Command            []string
+	HistoryLines       int
 }
 
 func NewSessionWithOptions(options SessionOptions) (Session, error) {
@@ -155,9 +157,20 @@ func (s *Service) OpenCommand(cwd string, command ...string) (Session, error) {
 	if s.dir == "" {
 		return newSession(cwd, command...)
 	}
-	r, err := callServer(s.dir, rpcRequest{Op: "create", Dir: cwd, Command: command})
+	r, err := callServer(s.dir, rpcRequest{Op: "create", Dir: cwd, Command: command, Capture: len(command) == 3 && command[0] == "/bin/sh" && command[1] == "-lc"})
 	if err != nil {
 		return nil, err
 	}
 	return connectSession(s.dir, r.ID, cwd)
+}
+
+// CommandOutput fetches the bounded PTY transcript only after completion.
+func CommandOutput(dir, id string) (string, bool, error) {
+	r, e := callServer(dir, rpcRequest{Op: "output", ID: id})
+	if e != nil && e.Error() == "session unavailable" && WorkspaceDirectory(dir) == dir {
+		if out, err := callServer(NewDesktopService(dir).companion.dir, rpcRequest{Op: "output", ID: id}); err == nil {
+			return out.Text, out.Truncated, nil
+		}
+	}
+	return r.Text, r.Truncated, e
 }

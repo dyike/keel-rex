@@ -165,3 +165,95 @@ func TestDetachedViewCanStillEndItsSession(t *testing.T) {
 	}
 	t.Fatal("explicit closure after detaching leaked its session")
 }
+
+func TestHeadlessPTYCommands(t *testing.T) {
+	dir := testServer(t)
+	s := NewService(dir)
+	rows, _, err := s.Manage("run", "", "printf 'command-result'; exit 6", false)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	id := rows[0].ID
+	for i := 0; i < 100; i++ {
+		rows, _, err = s.Manage("ls", "", "", false)
+		if err != nil || len(rows) != 1 || rows[0].ID != id {
+			t.Fatal(rows, err)
+		}
+		if rows[0].State.Exited {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out, truncated, e := CommandOutput(dir, id)
+	if rows[0].State.ExitCode != 6 || e != nil || truncated || out != "command-result" {
+		t.Fatal(rows[0].State.ExitCode, out, e)
+	}
+	if _, _, e = s.Manage("block-close", id, "", false); e != nil {
+		t.Fatal(e)
+	}
+	if rows, _, e = s.Manage("ls", "", "", false); e != nil || len(rows) != 0 {
+		t.Fatal(rows, e)
+	}
+}
+
+// A protocol-3 daemon predating the inventory/status API must keep ownership
+// of its PTYs, while the desktop creates and restores status-aware ones.
+func TestDesktopServiceWithLegacyDaemon(t *testing.T) {
+	dir := t.TempDir()
+	listener, err := net.Listen("unix", socketPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			c, e := listener.Accept()
+			if e != nil {
+				return
+			}
+			var req rpcRequest
+			json.NewDecoder(c).Decode(&req)
+			r := rpcResponse{Version: serverProtocol}
+			if req.Op != "hello" {
+				r.Error = "session unavailable"
+			}
+			json.NewEncoder(c).Encode(r)
+			c.Close()
+		}
+	}()
+	d := NewDesktopService(dir)
+	done := make(chan error, 1)
+	go func() { done <- d.companion.Run() }()
+	for i := 0; i < 100; i++ {
+		if _, err = callServer(d.companion.dir, rpcRequest{Op: "hello"}); err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { d.companion.Shutdown(); <-done }()
+	if err = d.Ensure(); err != nil || !d.LegacySessions() {
+		t.Fatal(err)
+	}
+	s, err := d.OpenCommand(dir, "/bin/sh", "-c", `printf '\033]7501;state=working:progress=41\007ready'; read line`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitScreen(t, s.(*session), "ready")
+	id := s.ID()
+	s.Detach()
+	again, err := d.Open(id, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	f := again.State()
+	if len(f.Reports) != 1 || f.Reports[0].Progress != 41 {
+		t.Fatal(f.Reports)
+	}
+	if _, e := callServer(dir, rpcRequest{Op: "hello"}); e != nil {
+		t.Fatal("legacy daemon stopped")
+	}
+}

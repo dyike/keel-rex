@@ -17,7 +17,14 @@ type WireCell struct {
 	Link      string       `json:"l,omitempty"`
 }
 type Frame struct {
-	Cells                             []WireCell `json:"cells,omitempty"`
+	Resume                            *Resume         `json:",omitempty"`
+	Task                              string          `json:",omitempty"`
+	ExitCode                          int             `json:",omitempty"`
+	ReportID                          uint64          `json:",omitempty"`
+	Reports                           []ProgramStatus `json:",omitempty"`
+	Images                            *ImageSet       `json:",omitempty"`
+	ImageID                           uint64          `json:",omitempty"`
+	Cells                             []WireCell      `json:"cells,omitempty"`
 	Cols, Rows, History, Scroll       int
 	HistoryStart, HistoryEpoch        int
 	Cursor                            image.Point
@@ -90,7 +97,7 @@ func (s *session) frameState(scroll int) Frame {
 	if s.emu.IsAltScreen() {
 		scroll = 0
 	}
-	return Frame{Cols: s.cols, Rows: s.rows, History: history, Scroll: scroll, HistoryStart: first, HistoryEpoch: epoch, Cursor: s.emu.CursorPosition(), CursorVisible: s.cursorVisible, Mouse: s.mouseTracking, Alt: s.emu.IsAltScreen(), Exited: s.exited, Dir: s.cwd, Title: s.title, Program: s.program, Revision: s.revision, LastOutput: s.lastOutput, Bells: s.bells, PID: s.cmd.Process.Pid}
+	return Frame{ExitCode: s.exitCode, Resume: s.resume, Task: s.task, ReportID: s.reportID, Reports: s.reports, Images: s.images, ImageID: s.imageID, Cols: s.cols, Rows: s.rows, History: history, Scroll: scroll, HistoryStart: first, HistoryEpoch: epoch, Cursor: s.emu.CursorPosition(), CursorVisible: s.cursorVisible, Mouse: s.mouseTracking, Alt: s.emu.IsAltScreen(), Exited: s.exited, Dir: s.cwd, Title: s.title, Program: s.program, Revision: s.revision, LastOutput: s.lastOutput, Bells: s.bells, PID: s.cmd.Process.Pid}
 }
 
 // cellAt returns the cell at x, y of the screen f shows, from the history
@@ -129,6 +136,8 @@ func (s *session) clearScreen() {
 		return
 	}
 	s.mu.Lock()
+	s.images = nil
+	s.imageID++
 	s.emu.WriteString("\x1b[3J\x1b[2J\x1b[H")
 	s.revision++
 	s.mu.Unlock()

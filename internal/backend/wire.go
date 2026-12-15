@@ -28,6 +28,8 @@ const maxUpdate = 64 << 20
 
 // watchState is what the server sent a watcher last.
 type watchState struct {
+	imageID  uint64
+	reportID uint64
 	meta     []byte
 	hashes   []uint64
 	cols     int
@@ -217,6 +219,14 @@ func encodeUpdate(c *screenCopy, st *watchState, scratch *[]byte) []byte {
 		}
 	}
 	st.revision = f.Revision
+	if st.imageID == f.ImageID {
+		f.Images = nil
+	}
+	st.imageID = f.ImageID
+	if st.reportID == f.ReportID && f.ReportID != 0 {
+		f.Reports = nil
+	}
+	st.reportID = f.ReportID
 	meta, _ := json.Marshal(f)
 	if nrows == 0 && string(meta) == string(st.meta) {
 		return nil

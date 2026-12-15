@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,6 +23,8 @@ const readyEnv = "KEEL_REX_READY_FD"
 const serverProtocol = 3
 
 type rpcRequest struct {
+	Capture                 bool   `json:",omitempty"`
+	AgentID, Task, Token    string `json:",omitempty"`
 	Op, ID, Dir, Text, Kind string
 	Cols, Rows, Scroll      int
 	After                   int
@@ -34,6 +37,8 @@ type rpcRequest struct {
 	Layout                  json.RawMessage `json:",omitempty"`
 }
 type rpcResponse struct {
+	IDs          []string        `json:",omitempty"`
+	Truncated    bool            `json:",omitempty"`
 	Stats        *ServerStats    `json:",omitempty"`
 	Match        *SearchMatch    `json:",omitempty"`
 	Error        string          `json:",omitempty"`
@@ -210,6 +215,14 @@ func (srv *sessionServer) handle(conn net.Conn) {
 func (srv *sessionServer) dispatch(req rpcRequest) rpcResponse {
 	fail := func(e error) rpcResponse { return rpcResponse{Error: e.Error()} }
 	switch req.Op {
+	case "inventory":
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		ids := make([]string, 0, len(srv.sessions))
+		for id := range srv.sessions {
+			ids = append(ids, id)
+		}
+		return rpcResponse{IDs: ids}
 	case "hello":
 		return rpcResponse{Version: serverProtocol, PID: os.Getpid()}
 	case "stats":
@@ -230,13 +243,13 @@ func (srv *sessionServer) dispatch(req rpcRequest) rpcResponse {
 		b, _ := os.ReadFile(file)
 		return rpcResponse{Layout: b}
 	case "create":
-		s, e := newSession(req.Dir, req.Command...)
-		if e != nil {
-			return fail(e)
-		}
 		var token [12]byte
 		rand.Read(token[:])
 		id := hex.EncodeToString(token[:])
+		s, e := newSessionWithOptions(SessionOptions{capture: req.Capture, Directory: req.Dir, Command: req.Command, serverDir: srv.dir, blockID: id})
+		if e != nil {
+			return fail(e)
+		}
 		srv.mu.Lock()
 		srv.sessions[id] = s
 		srv.mu.Unlock()
@@ -261,6 +274,38 @@ func (srv *sessionServer) dispatch(req rpcRequest) rpcResponse {
 		return fail(errors.New("session unavailable"))
 	}
 	switch req.Op {
+	case "info":
+		s.refreshProgram()
+		frame := s.State()
+		frame.Images = nil
+		return rpcResponse{Frame: &frame}
+	case "plain":
+		return rpcResponse{Text: s.Plain()}
+	case "output":
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return rpcResponse{Text: string(s.output), Truncated: s.truncated}
+	case "hook", "status":
+		p, ok := parseStatus(req.Text)
+		if !ok {
+			return fail(errors.New("invalid program status"))
+		}
+		s.mu.Lock()
+		if s.exited || s.closed {
+			s.mu.Unlock()
+			return fail(errors.New("pane closed"))
+		}
+		if req.Op == "hook" {
+			if err := s.hook(req, p); err != nil {
+				s.mu.Unlock()
+				return fail(err)
+			}
+		}
+		s.updateStatus(p)
+		s.revision++
+		s.mu.Unlock()
+		s.notify()
+		return rpcResponse{}
 	case "frame":
 		s.refreshProgram()
 		f := s.snapshot(req.Scroll, req.Since)
@@ -353,3 +398,6 @@ func (srv *sessionServer) watch(conn net.Conn, dec *json.Decoder, s *session, sc
 		}
 	}
 }
+
+// ControlPath keeps the UI endpoint distinct from the long-lived PTY server.
+func ControlPath(dir string) string { return strings.TrimSuffix(socketPath(dir), ".sock") + ".ui" }

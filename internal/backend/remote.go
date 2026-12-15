@@ -184,6 +184,12 @@ func (r *remoteSession) apply(u update) {
 	s := r.owner
 	s.mu.Lock()
 	old := s.frame
+	if old.ReportID == f.ReportID && f.ReportID != 0 && f.Reports == nil {
+		f.Reports = old.Reports
+	}
+	if old.ImageID == f.ImageID && f.Images == nil {
+		f.Images = old.Images
+	}
 	if f.Cols != old.Cols || f.Rows != old.Rows || len(s.grid) != f.Cols*f.Rows {
 		s.grid = make([]uv.Cell, f.Cols*f.Rows)
 		for i := range s.grid {
@@ -226,6 +232,9 @@ func (r *remoteSession) failed(message string) {
 	s.exited = true
 	s.frame.Program = ""
 	s.frame.Exited = true
+	s.frame.Reports = nil
+	s.frame.ReportID++
+	s.frame.Revision++
 	s.lost = "[Session connection lost: " + message + "]"
 	s.gridVersion++
 	for y := range s.rowVersions {
