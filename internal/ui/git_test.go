@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dyike/keel-rex/internal/backend"
 	"github.com/dyike/keel/gio/io/input"
 	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/gio/layout"
@@ -137,5 +138,31 @@ func TestGitPanelVisualFixture(t *testing.T) {
 		if err := window.Screenshot(root, width, 384, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestGitSnapshotRepaint(t *testing.T) {
+	g := gitState{root: "/repo", branch: "main", files: []gitFile{{Path: "a", Status: " M"}}}
+	s := backend.GitSnapshot{Root: g.root, Branch: g.branch, Files: []gitFile{{Path: "a", Status: " M"}}}
+	if !g.sameSnapshot(s, nil) {
+		t.Fatal("unchanged poll would redraw the window")
+	}
+	s.Files[0].Status = "M "
+	if g.sameSnapshot(s, nil) {
+		t.Fatal("staging must update the file list")
+	}
+	s.Files = g.files
+	s.Diff = "updated"
+	if g.sameSnapshot(s, nil) {
+		t.Fatal("changes within a modified file must redraw the preview")
+	}
+	s.Diff = ""
+	err := fmt.Errorf("no repository")
+	if g.sameSnapshot(s, err) {
+		t.Fatal("new error must be shown")
+	}
+	g = gitState{message: err.Error(), messageError: true, refreshError: true}
+	if !g.sameSnapshot(backend.GitSnapshot{}, err) || g.sameSnapshot(backend.GitSnapshot{}, nil) {
+		t.Fatal("only repeated errors should skip repaint")
 	}
 }

@@ -406,6 +406,11 @@ func (t *terminal) caretBlink(now time.Time, position image.Point, visible bool)
 		t.caretPosition = position
 	}
 	phase := now.Sub(t.caretEpoch) / terminalCaretBlinkInterval
+	// A frame every 500 ms keeps the glass renderer's spare full-window
+	// surfaces alive. Rest on a visible caret after three complete blinks.
+	if phase >= 6 {
+		return true, time.Time{}
+	}
 	return phase%2 == 0, t.caretEpoch.Add((phase + 1) * terminalCaretBlinkInterval)
 }
 

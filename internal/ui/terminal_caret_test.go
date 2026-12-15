@@ -40,6 +40,28 @@ func TestTerminalCaretBlinkTimingAndRestart(t *testing.T) {
 	}
 }
 
+func TestTerminalCaretRestsUntilMotionOrInput(t *testing.T) {
+	term := &terminal{focused: true}
+	start := time.Unix(100, 0)
+	pos := image.Pt(3, 2)
+	term.caretBlink(start, pos, true)
+	for _, elapsed := range []time.Duration{3 * time.Second, 3500 * time.Millisecond, time.Hour} {
+		if visible, next := term.caretBlink(start.Add(elapsed), pos, true); !visible || !next.IsZero() {
+			t.Fatalf("idle at %s: visible=%v next=%v", elapsed, visible, next)
+		}
+	}
+	pos.X++
+	now := start.Add(2 * time.Hour)
+	if visible, next := term.caretBlink(now, pos, true); !visible || !next.Equal(now.Add(terminalCaretBlinkInterval)) {
+		t.Fatal("motion did not resume blinking")
+	}
+	term.caretEpoch = time.Time{}
+	now = now.Add(time.Minute)
+	if visible, next := term.caretBlink(now, pos, true); !visible || !next.Equal(now.Add(terminalCaretBlinkInterval)) {
+		t.Fatal("input did not resume blinking")
+	}
+}
+
 func TestTerminalCaretInactiveDoesNotAnimate(t *testing.T) {
 	term := &terminal{focused: true}
 	now := time.Unix(100, 0)

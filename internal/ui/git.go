@@ -7,6 +7,7 @@ import (
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,7 +20,7 @@ type gitState struct {
 	files                                                                     []gitFile
 	busy, editing, selectedStaged, refreshPending, refreshError, messageError bool
 	committing, commitFocus                                                   bool
-	timer                                                                     int
+	busyRendered                                                              bool
 }
 
 func (g *gitState) repository() *backend.Repository {
@@ -37,10 +38,13 @@ func (g *gitState) refresh() {
 	repo, selected, staged := g.repository(), g.selected, g.selectedStaged
 	go func() {
 		snapshot, err := repo.Snapshot(selected, staged)
-		core.Update(func() {
+		core.UpdateIf(func() bool {
 			g.busy = false
 			pending := g.refreshPending || g.selected != selected || g.selectedStaged != staged
 			g.refreshPending = false
+			if !pending && !g.busyRendered && g.sameSnapshot(snapshot, err) {
+				return false
+			}
 			if err != nil {
 				g.message, g.messageError, g.refreshError = err.Error(), true, true
 				g.root, g.diff, g.branch = "", "", ""
@@ -58,9 +62,19 @@ func (g *gitState) refresh() {
 			if pending {
 				g.refresh()
 			}
+			return true
 		})
 	}()
 }
+func (g *gitState) sameSnapshot(s backend.GitSnapshot, err error) bool {
+	if err != nil {
+		return g.refreshError && g.messageError && g.message == err.Error()
+	}
+	return !g.refreshError && g.root == s.Root && g.branch == s.Branch &&
+		g.selected == s.Selected && g.selectedStaged == s.SelectedStaged &&
+		g.diff == s.Diff && slices.Equal(g.files, s.Files)
+}
+
 func (g *gitState) runAction(commit bool, operation func() (string, error)) {
 	if g.root == "" {
 		g.message, g.messageError = "No Git repository selected", true
@@ -129,7 +143,15 @@ func (g *gitState) stage() {
 	}
 }
 func (g *gitState) Render(cx *el.Context, w, h float32) el.Element {
-	cx.After(g.timer, 2*time.Second, func() { g.timer++; g.refresh() })
+	// Poll off the frame loop. An unchanged snapshot only needs a frame
+	// if a concurrent render showed the buttons disabled while refreshing.
+	g.busyRendered = g.busy
+	cx.Poll(g, 2*time.Second, func() bool {
+		if !g.busy {
+			g.refresh()
+		}
+		return false
+	})
 	stagedCount, changedCount, conflictCount := g.counts()
 	toolbarHeight := float32(24)
 	if w < 360 {
