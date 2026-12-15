@@ -9,9 +9,10 @@ require (
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/charmbracelet/x/vt v0.0.0-20261004011457-ad85c59fdf4e
 	github.com/creack/pty v1.1.24
-	github.com/dyike/keel v0.4.11
+	github.com/dyike/keel v0.6.5
 	github.com/srwiley/oksvg v0.0.0-20221011165216-be6e8873101c
 	github.com/srwiley/rasterx v0.0.0-20210519020934-456a8d69b780
+	github.com/yuin/gopher-lua v1.1.1
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.48.0
 )
