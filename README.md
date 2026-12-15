@@ -12,6 +12,90 @@ Windows 在 PowerShell 中运行 `go run .`。需要 Go 1.26 和 [Windows 10 180
 
 ## 使用
 
+### macOS 窗口与工作区
+
+- 按 ⇧⌘N 新建窗口。将标签向下拖到出现蓝色提示时松开，或在标签右键菜单中选择 Move to new window，原有进程会继续运行。横向拖动可排序，双击标签可改名。双击顶部空白区执行 macOS 设置的标题栏操作。
+- 点击顶部会话名直接切换，右键可重命名或关闭。按 ⌘N 立即新建会话，按 ⌘K 搜索，输入新名称后按 ⌘N 可直接创建命名会话。每个会话保留独立的标签、分屏、焦点和运行中的程序。旧版标签会归入同一个会话。按 ⌘B 在标签栏和侧边栏之间切换。悬停侧栏分组标题，点击 Move out 将整个工作区移到独立窗口。关闭一个窗口时，标签会并入仍打开的窗口。退出后再次启动时，所有标签在一个窗口内恢复。
+- 按 ⌘, 打开 Settings，选择配色、外观、终端字体、字号和面板不透明度。Appearance 页中 Glass 的 Clear 档透明度最高，Solid 为不透明。快捷键栏使用 `mod+shift+y` 这样的写法，`mod` 表示 Command。回车保存，Reset shortcuts 恢复默认绑定。
+- 在命令面板中选择 Quick Terminal 打开快捷终端。Settings → Terminal 中的 Global ⌃⌥Space 默认关闭，开启后可用 Control + Option + Space 在其他应用中呼出或收起快捷终端。原生右键菜单、全局热键和 Finder 文件拖入需要启用 cgo 的 macOS 构建。
+- 把文件拖到终端面板可插入带引号的路径。按住 ⌘ 点击 HTTP(S) 网址或 OSC 8 网页链接可在默认浏览器打开。
+- 内联图片支持 iTerm2 OSC 1337 单段 `File=inline=1`，可显示 PNG、JPEG 和 GIF 首帧。单张图片的 Base64 数据最多 3 MiB，像素总数最多 4194304，每个会话最多保留最近 8 张，并受总缓存限制。不支持 Kitty 和 Sixel。已经运行的旧版会话服务需更新后才能解析图片。
+
+### Agent 集成（macOS）
+
+在 Settings → Integrations 中按需安装。Codex 和 Claude Code 会写入本机 Skill 和状态 hooks，OpenCode 与 Pi 仅使用共享 Skill。重启 Agent，在 Codex 的 `/hooks` 审核并启用。Remove 会清理本应用添加的规则。已有同名且无法识别的 Skill 会阻止安装。安装前请把 App 放到稳定路径，移动后可用 Repair 更新命令路径。
+
+按 ⇧⌘A 或点顶部的波形图标打开 Activity，按会话、Agent 或状态搜索，回车跳到对应窗口和分屏。终端解析 [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)，每个分屏最多保留 64 条记录。百分比来自发送端。没有明确报告时，Detected 表示根据进程和屏幕文字估算。Completed 表示一轮交互或进程结束，任务结果需自行核对。后台任务等待、完成或失败时可以在设置中开启通知和提示音。
+
+持久会话的 shell 获得 `REX_BLOCK`、`REX_SERVER` 及私有 `bin/rex`。遇到不支持状态上报的旧版协议 3 服务，桌面端会为新分屏自动启动配套服务，原有终端保持运行。更新应用后请用 ⌘T 新建标签，在新终端运行 `rex status demo` 可直接验证 OSC 7501。每两秒切换一个状态，演示结束时自动清除。按 ⌘B 查看带状态描述和进度的侧边栏。CLI 通过当前用户的 Unix 套接字访问本地工作区，读取和发送前请核对分屏 ID。分屏操作要求应用在运行。
+
+```sh
+rex skill status
+rex ls
+rex session inspect
+rex split --down
+rex status working --id build --progress 42 --message '编译中'
+rex status done --id build
+rex status clear --id build
+rex help
+```
+
+#### 会话和任务恢复
+
+Settings → Integrations 的 Auto-name 默认开启。启用 Codex 或 Claude Code 的 hooks 后，首条有效提示词会合并空白并取前 28 个字符作为未命名会话和标签的名称。自动标题会保存到本机布局文件，并显示在窗口内。手动命名优先。处理敏感内容前可关闭 Auto-name，已有名称可手动修改。
+
+窗口关闭后优先重新连接原来的 PTY。如果服务已丢失，打开工作区后可点 Resume，或在命令面板运行 Resume disconnected agent。接收到有效的会话 ID 后，Rex 可以启动 `codex resume ID`、`claude --resume ID` 或 `opencode --session ID`。会话历史和 Agent 可执行文件需仍在原机器上。正常结束并发出清除事件后不会继续保留该记录。OpenCode 需要程序主动上报。
+
+[OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) 接收端校验每个 PTY 的独立令牌、SHA-256 摘要、60 秒时间窗和进程 ID，仅支持上述三种恢复参数。应用不会自行执行未审核的任意恢复命令。主动结束全部会话会清理布局。
+
+#### CLI 和远程工作区
+
+在持久终端内运行 `rex ls` 查找分屏 ID。用 `-b ID` 指定其他分屏。调整布局、切换会话和新建窗口会改变焦点。结束分屏或会话需要显式的 `--confirm`。
+
+```sh
+rex session new review
+rex session switch review
+rex split --down
+rex resize -b ID right
+rex equalize -b ID
+rex detach -b ID
+rex run -b ID --wait --timeout 2m 'go test ./...'
+rex wait -b ID
+```
+
+`run` 在目标分屏目录中新建一个独立的命令标签，使用 /bin/sh。指定 `--wait` 时，JSON 返回 ExitCode 和 Text。Text 为 PTY 合并输出的前 1 MiB，超限后 Truncated 为 true。超时会返回分屏 ID，进程仍在运行。
+
+普通 SSH 连接只要求本地有 OpenSSH。以下命令会在新标签连接 SSH 配置中的 dev 主机，转发本机回环端口 8080 到对端回环端口 3000。在远端 tmux 中启动或重新连接名为 review 的会话。远端需有 tmux 和对应 Agent。断开后点 Reconnect 或执行 `rex reconnect -b ID`。省略 `--tmux` 时重新连接会启动新进程。
+
+```sh
+rex ssh --agent codex --tmux review -L 8080:3000 dev
+```
+
+需要跨主机列出、控制后台终端时，将 `dist/remote/linux-amd64/rex` 或 `dist/remote/macos/rex`（Apple Silicon）放在远端非交互 SSH 的 PATH 中，命名为 rex。独立构建可使用 `go build -o rex ./cmd/rex-server`。确认 SSH 使用的 rex 是同版本程序。远端 CLI 通过本机 Unix 套接字访问同一用户的服务。无界面模式支持 ls、new-tab、block inspect、capture、send、run、wait 和 block close，首次列出或创建时启动服务。图形布局操作需要远端运行桌面工作区。
+
+```sh
+rex remote dev ls
+rex remote dev run --wait 'pwd'
+rex remote dev capture -b ID
+```
+
+#### Lua 扩展
+
+在当前工作区数据目录的 `init.lua` 中配置，macOS 正式版默认为 `~/Library/Application Support/Rex Keel/init.lua`。可在终端查看 `$REX_SERVER` 获取实际目录。启动时加载，修改后从命令面板运行 Reload init.lua。加载失败会保留上一版。只加载自己信任的配置。
+
+```lua
+rex.command("Show tasks", "mod+shift+y", function()
+  rex.action("activity")
+end)
+rex.on("status", function(e)
+  if e.state == "Failed" then rex.notify(e.session .. " failed") end
+end)
+```
+
+支持 startup、focus、status 事件，以及 session、block、state 字段。命令可以用空字符串省略快捷键。可调用 activity、sessions、sidebar、split-right、split-down、new-tab、new-window、zoom、equalize、next-tab、previous-tab 和 settings。此版本使用 GopherLua，未开放系统命令和文件库，与官方 Lua API 仅部分兼容。
+
+### 终端和分屏
+
 每个终端连接独立的登录 shell，可以运行 Vim、SSH、Codex 和其他命令。左右、上下和嵌套分栏都可拖动分隔条调整大小，悬停或拖动时显示深灰色手柄，平时隐藏；双击分隔条恢复等分。点击面板标题切换焦点，右侧按钮用于分屏、放大和关闭。
 
 内部按钮使用与 GoRex 同源的 Lucide SVG，程序标识使用 Simple Icons。工具栏、Git 操作、右键菜单和命令面板保持一致，支持浅色、深色与 Retina；悬停显示底色，面板放大后切换为还原符号。
@@ -28,7 +112,7 @@ Git 面板将文件分为冲突、工作区变更和已暂存三组；同一文�
 
 提交只包含已暂存内容，并运行仓库配置的 Git hooks。提交失败时显示错误、保留提交信息和暂存内容，修正后可重试。长路径单行截断，代码按原始行显示，Tab 展开为空格，两个方向均可滚动；二进制文件显示提示，符号链接显示目标路径。
 
-原生菜单和命令面板提供浅色、深色、跟随系统和字号设置。点击主机名称查看型号、芯片、内存、系统版本与会话服务。系统通知默认关闭；在命令面板选择 `Enable system notifications` 后请求权限，后台响铃或程序结束可通知，点击通知返回对应面板。
+原生菜单和命令面板提供浅色、深色、跟随系统和字号设置。在 macOS 上点击侧边栏 Sessions 旁的设备图标，或从命令面板选择 Show host and session server，可查看型号、芯片、内存、系统版本与会话服务。系统通知默认关闭；在命令面板选择 `Enable system notifications` 后请求权限，后台响铃或程序结束可通知，点击通知返回对应面板。
 
 | 快捷键 | 操作 |
 | --- | --- |
@@ -42,7 +126,7 @@ Git 面板将文件分为冲突、工作区变更和已暂存三组；同一文�
 | ⇧⌘[ / ⇧⌘] / ⌃Tab | 前后切换标签 |
 | ⇧⌘R | 重命名标签 |
 | ⇧⌘P / ⌘P | 命令面板 |
-| ⌘O / ⌘F / ⌘K | 打开目录 / 查找 / 清屏与历史 |
+| ⌘O / ⌘F / ⇧⌘K | 打开目录 / 查找 / 清屏与历史 |
 | ⌘= / ⌘+ / ⌘− / ⌘0 | 增大 / 增大 / 缩小 / 重置字号 |
 | ⌥⌘Q | 确认结束所有会话并退出 |
 | Ctrl+C / Ctrl+D | 交给前台程序：中断 / EOF |
@@ -109,7 +193,7 @@ go run . -state-dir /tmp/rex-separated-state
 
 ## 会话恢复
 
-点击左上角主机按钮可查看型号、芯片、内存、系统、用户，以及会话服务器的 PID、运行时长和会话统计。浮层打开时每秒刷新状态；会话总数来自服务器，包含未显示在当前窗口中的会话。旧版服务器继续保留现有会话，浮层标注当前窗口计数；服务器下次启动后提供总数。使用 `-ephemeral` 时显示本地会话状态，并说明退出 App 会结束会话。
+点击侧边栏的设备图标可查看型号、芯片、内存、系统、用户，以及会话服务器的 PID、运行时长和会话统计。浮层打开时每秒刷新状态；会话总数来自服务器，包含未显示在当前窗口中的会话。旧版服务器继续保留现有会话，浮层标注当前窗口计数；服务器下次启动后提供总数。使用 `-ephemeral` 时显示本地会话状态，并说明退出 App 会结束会话。
 
 关闭窗口或正常退出 App 会保存标签顺序、名称、分屏比例、焦点和放大状态。PTY 和终端仿真运行在后台服务进程中，默认由同一可执行文件的 `-server` 模式启动，也可使用独立的 `rex-server`；重新打开会接回原来的 shell、环境变量和正在运行的备用屏幕程序。
 
@@ -139,7 +223,7 @@ go run . -end-sessions
 
 ## 开发与验证
 
-需要 Go 1.26；macOS 还需要 Xcode Command Line Tools。Keel 依赖固定为正式发布的 v0.3.2，构建不需要同级 Keel 仓库。macOS 的 `keel run` 使用带图标资源的临时应用包，退出时清理；热重载和 `-watch=false` 使用同一启动方式。
+需要 Go 1.26；macOS 还需要 Xcode Command Line Tools。Keel 依赖固定为正式发布的 v0.6.5，构建不需要同级 Keel 仓库。macOS 的 `keel run` 使用带图标资源的临时应用包，退出时清理；热重载和 `-watch=false` 使用同一启动方式。
 
 `go tool keel` 使用 `go.mod` 固定的 CLI 版本。本地修改 Keel CLI 后，在 Keel 仓库执行 `go install ./cmd/keel`，再在本项目运行 `keel run`。
 
@@ -166,6 +250,6 @@ go test ./internal/ui -run TestGitCommitInputKeepsFocusDuringRefresh -count=1
 
 PTY 测试另覆盖 Ctrl+C、尺寸同步、ANSI、备用屏幕、会话隔离、Vim 保存中文、大段输入、服务重连和布局恢复。截图：[浅色](evidence/gorex-light.png)、[深色](evidence/gorex-dark.png)、[历史查找](evidence/gorex-search.png)、[恢复会话](evidence/gorex-restored.png)。内存截图不包含系统绘制的交通灯；原生菜单与通知需要在实际 App 中使用。
 
-终端使用 [creack/pty](https://github.com/creack/pty) 和 [Charmbracelet VT](https://github.com/charmbracelet/x/tree/main/vt)。字体加载当前 Mac 的 Menlo、Helvetica Neue 和可用的 PingFang，未分发 Apple 字体。当前没有内建 SSH 连接管理或终端图片协议；SSH 可直接在 shell 中运行。
+终端使用 [creack/pty](https://github.com/creack/pty) 和 [Charmbracelet VT](https://github.com/charmbracelet/x/tree/main/vt)。字体加载当前 Mac 的 Menlo、Helvetica Neue 和可用的 PingFang，未分发 Apple 字体。当前没有内建 SSH 连接管理；SSH 可直接在 shell 中运行。
 
 原始视觉参考：[Rex public testing beginning](https://www.superlogical.com/updates/public-testing-beginning)。包图标使用文章公开的 `rex-icon.png`；UI 图标使用矢量绘制，交通灯使用 AppKit 原生控件。Rex / Superlogical 标识属于原作者。`design-qa.md` 中的旧截图记录保留历史实现，不代表当前终端内容。
