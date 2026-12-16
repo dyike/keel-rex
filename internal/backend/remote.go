@@ -182,6 +182,18 @@ func (r *remoteSession) apply(u update) {
 		f.Program = r.identityProgram
 	}
 	s := r.owner
+	// Older PTY services multiplexed the destination and OSC title in Title.
+	// Recover the destination from the local process, never from remote text.
+	if f.Program == "ssh" && f.SSHHost == "" && !f.Exited {
+		s.mu.Lock()
+		previous := s.frame
+		s.mu.Unlock()
+		if previous.Program == "ssh" && previous.PID == f.PID && !previous.Exited {
+			f.SSHHost = previous.SSHHost
+		} else {
+			f.SSHHost = legacySSHHost(f.PID)
+		}
+	}
 	s.mu.Lock()
 	old := s.frame
 	if old.ReportID == f.ReportID && f.ReportID != 0 && f.Reports == nil {
@@ -211,7 +223,7 @@ func (r *remoteSession) apply(u update) {
 		s.gridVersion++
 		s.rowVersions[row.y] = s.gridVersion
 	}
-	changed := len(u.rows) > 0 || f.Revision != old.Revision || f.Title != old.Title || f.Program != old.Program || f.Exited != old.Exited || f.Bells != old.Bells || f.Scroll != old.Scroll || f.Cursor != old.Cursor || f.CursorVisible != old.CursorVisible || f.History != old.History || f.HistoryStart != old.HistoryStart || f.HistoryEpoch != old.HistoryEpoch || f.Alt != old.Alt
+	changed := len(u.rows) > 0 || f.Revision != old.Revision || f.Title != old.Title || f.SSHHost != old.SSHHost || f.Program != old.Program || f.Exited != old.Exited || f.Bells != old.Bells || f.Scroll != old.Scroll || f.Cursor != old.Cursor || f.CursorVisible != old.CursorVisible || f.History != old.History || f.HistoryStart != old.HistoryStart || f.HistoryEpoch != old.HistoryEpoch || f.Alt != old.Alt
 	s.frame = f
 	s.cwd = f.Dir
 	s.title = f.Title

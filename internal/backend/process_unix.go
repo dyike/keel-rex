@@ -21,6 +21,7 @@ func (s *session) refreshProgram() {
 	s.processChecked = time.Now()
 	pid := s.cmd.Process.Pid
 	master := s.master
+	sshPID, sshHost := s.sshPID, s.sshHost
 	s.mu.Unlock()
 	fg := master.ForegroundPID()
 	if fg <= 0 {
@@ -36,19 +37,20 @@ func (s *session) refreshProgram() {
 			name = identifyCLI(name, strings.Fields(string(command)))
 		}
 	}
-	title := name
-	if name == "ssh" {
-		command, _ := exec.Command("ps", "-p", strconv.Itoa(fg), "-o", "args=").Output()
-		if host := sshDestination(strings.Fields(string(command))); host != "" {
-			title = "ssh " + host
+	// Only read the destination once per foreground SSH process. The remote
+	// terminal can change its OSC title many times per second.
+	if name != "ssh" {
+		sshPID, sshHost = 0, ""
+	} else if sshPID != fg || sshHost == "" {
+		sshPID, sshHost = fg, ""
+		if command, err := exec.Command("ps", "-p", strconv.Itoa(fg), "-o", "args=").Output(); err == nil {
+			sshHost = sshDestination(strings.Fields(string(command)))
 		}
 	}
 	dir := processDirectory(fg)
 	s.mu.Lock()
 	s.program = name
-	if name == "ssh" {
-		s.title = title
-	}
+	s.sshPID, s.sshHost = sshPID, sshHost
 	if dir != "" {
 		s.cwd = dir
 	}
@@ -56,22 +58,34 @@ func (s *session) refreshProgram() {
 }
 
 func identifyRemoteCLI(shellPID int, name string) string {
+	return identifyCLI(name, foregroundArgs(shellPID))
+}
+
+func legacySSHHost(shellPID int) string {
+	args := foregroundArgs(shellPID)
+	if len(args) == 0 || programName(args[0]) != "ssh" {
+		return ""
+	}
+	return sshDestination(args)
+}
+
+func foregroundArgs(shellPID int) []string {
 	if shellPID <= 0 {
-		return name
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(shellPID), "-o", "tpgid=").Output()
 	if err != nil {
-		return name
+		return nil
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil || pid <= 0 {
-		return name
+		return nil
 	}
 	out, err = exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
 	if err != nil {
-		return name
+		return nil
 	}
-	return identifyCLI(name, strings.Fields(string(out)))
+	return strings.Fields(string(out))
 }

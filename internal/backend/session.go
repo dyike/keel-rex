@@ -42,6 +42,8 @@ type session struct {
 	processChecked time.Time
 	bells          int
 	program        string
+	sshPID         int
+	sshHost        string // local SSH destination, independent of remote OSC titles
 
 	input                         *ptyInput
 	watchMu                       sync.Mutex

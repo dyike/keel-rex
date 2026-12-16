@@ -38,7 +38,11 @@ type terminalNoticeState struct {
 }
 
 func terminalNotice(f backend.Frame, now time.Time) terminalNoticeState {
-	return terminalNoticeState{f.ReportID, f.Dir, f.Title, f.Program, f.Exited, now.Sub(f.LastOutput) < 600*time.Millisecond, f.Bells}
+	title := f.Title
+	if f.Program == "ssh" {
+		title = f.SSHHost
+	}
+	return terminalNoticeState{f.ReportID, f.Dir, title, f.Program, f.Exited, now.Sub(f.LastOutput) < 600*time.Millisecond, f.Bells}
 }
 
 func (t *terminal) observe(changed <-chan struct{}, last terminalNoticeState, post func(func())) {

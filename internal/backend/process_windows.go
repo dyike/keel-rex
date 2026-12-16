@@ -63,3 +63,5 @@ func (s *session) refreshProgram() {
 	}
 }
 func identifyRemoteCLI(_ int, name string) string { return name }
+
+func legacySSHHost(_ int) string { return "" }

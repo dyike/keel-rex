@@ -30,6 +30,7 @@ type Frame struct {
 	Cursor                            image.Point
 	CursorVisible, Mouse, Alt, Exited bool
 	Dir, Title, Program               string
+	SSHHost                           string `json:",omitempty"`
 	PID, Bells                        int
 	Revision                          uint64
 	LastOutput                        time.Time
@@ -97,7 +98,7 @@ func (s *session) frameState(scroll int) Frame {
 	if s.emu.IsAltScreen() {
 		scroll = 0
 	}
-	return Frame{ExitCode: s.exitCode, Resume: s.resume, Task: s.task, ReportID: s.reportID, Reports: s.reports, Images: s.images, ImageID: s.imageID, Cols: s.cols, Rows: s.rows, History: history, Scroll: scroll, HistoryStart: first, HistoryEpoch: epoch, Cursor: s.emu.CursorPosition(), CursorVisible: s.cursorVisible, Mouse: s.mouseTracking, Alt: s.emu.IsAltScreen(), Exited: s.exited, Dir: s.cwd, Title: s.title, Program: s.program, Revision: s.revision, LastOutput: s.lastOutput, Bells: s.bells, PID: s.cmd.Process.Pid}
+	return Frame{ExitCode: s.exitCode, Resume: s.resume, Task: s.task, ReportID: s.reportID, Reports: s.reports, Images: s.images, ImageID: s.imageID, Cols: s.cols, Rows: s.rows, History: history, Scroll: scroll, HistoryStart: first, HistoryEpoch: epoch, Cursor: s.emu.CursorPosition(), CursorVisible: s.cursorVisible, Mouse: s.mouseTracking, Alt: s.emu.IsAltScreen(), Exited: s.exited, Dir: s.cwd, Title: s.title, Program: s.program, SSHHost: s.sshHost, Revision: s.revision, LastOutput: s.lastOutput, Bells: s.bells, PID: s.cmd.Process.Pid}
 }
 
 // cellAt returns the cell at x, y of the screen f shows, from the history

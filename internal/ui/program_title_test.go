@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dyike/keel-rex/internal/backend"
 )
@@ -41,5 +42,35 @@ func TestBackgroundProgramReturningToShellRequestsAttention(t *testing.T) {
 	background.lastProgram = "zsh"
 	if a.checkActivity(); background.attention {
 		t.Fatal("switching idle shells requested program-completion attention")
+	}
+}
+
+func TestSSHTitlesIgnoreRemoteOSC(t *testing.T) {
+	s := &modelSession{state: backend.Frame{Program: "ssh", SSHHost: "user@build", Dir: "/tmp/project"}}
+	p := &pane{term: &terminal{session: s}}
+	tab := &workspace{root: p, focus: p}
+	a := &app{tabs: []*workspace{tab}, focused: p}
+	now := time.Now()
+	notice := terminalNotice(s.state, now)
+	for _, title := range []string{"ssh user@build", "⠋ Working", "TRAE CLI", "ssh unexpected", ""} {
+		s.state.Title = title
+		if got := programTitle(s); got != "SSH user@build" {
+			t.Errorf("pane title %q", got)
+		}
+		if got := a.tabLabel(tab); got != "SSH user@build /tmp/project" {
+			t.Errorf("tab label %q", got)
+		}
+		if terminalNotice(s.state, now) != notice {
+			t.Error("hidden tab invalidated by remote title")
+		}
+	}
+	s.state.SSHHost = "other"
+	if terminalNotice(s.state, now) == notice || programTitle(s) != "SSH other" {
+		t.Fatal("new destination not displayed")
+	}
+	s.state.SSHHost = ""
+	s.state.Title = "ssh unexpected"
+	if programTitle(s) != "SSH" {
+		t.Fatal("OSC title used as destination")
 	}
 }
