@@ -135,7 +135,8 @@ func (a *app) sidebar(cx *el.Context, root *el.DivEl, h float32) float32 {
 					report := p.liveReport()
 					if p.term != nil {
 						s := p.term.session
-						title, icon, dir = programTitle(s), programIcon(s), shortPath(s.Directory())
+						title, icon = programPresentation(s.State())
+						dir = shortPath(s.Directory())
 						if report.App != "" && backend.IsShellProgram(s.State().Program) {
 							title = report.App
 						}

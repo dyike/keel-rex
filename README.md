@@ -98,7 +98,9 @@ end)
 
 每个终端连接独立的登录 shell，可以运行 Vim、SSH、Codex 和其他命令。左右、上下和嵌套分栏都可拖动分隔条调整大小，悬停或拖动时显示深灰色手柄，平时隐藏；双击分隔条恢复等分。点击面板标题切换焦点，右侧按钮用于分屏、放大和关闭。
 
-内部按钮使用与 GoRex 同源的 Lucide SVG，程序标识使用 Simple Icons。工具栏、Git 操作、右键菜单和命令面板保持一致，支持浅色、深色与 Retina；悬停显示底色，面板放大后切换为还原符号。
+标签栏、分屏和侧边栏按前台程序显示 Agent 图标，支持 Antigravity（`agy`）、Codex、Claude Code、OpenCode、Pi、Gemini CLI、Cursor Agent（`agent` 或 `cursor-agent`）、GitHub Copilot、Qwen Code、Kimi Code、TRAE CLI 和 Modu Code（自绘 M 标记）。图标识别独立于 Agent Hooks 配置。
+
+内部按钮使用与 GoRex 同源的 Lucide SVG，程序标识使用 Simple Icons 和 [Lobe Icons](assets/brands/LOBEHUB-LICENSE.md)。工具栏、Git 操作、右键菜单和命令面板保持一致，支持浅色、深色与 Retina；悬停显示底色，面板放大后切换为还原符号。
 
 终端支持系统中文输入法：选词前的拼音和候选文字显示在光标处，确认后将最终文字发送给当前程序。候选框跟随终端光标，Codex、Claude Code 等备用屏幕程序使用相同输入路径。
 

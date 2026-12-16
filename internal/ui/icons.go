@@ -46,13 +46,35 @@ var svgStrokeWidth = regexp.MustCompile(`stroke-width="[0-9.]+"`)
 var iconViews = map[iconKey]*el.RootWidget{}
 var iconRevision uint64
 
+// Keys match backend.AgentCLI. Tile colors stay legible in both themes.
+var agentIcons = map[string]struct {
+	title, brand string
+	bg, fg       uint32
+}{
+	"codex":        {"Codex", "openai", 0xf7f7f7, 0x1a1a1a},
+	"claude":       {"Claude Code", "claude", 0xd97757, 0xffffff},
+	"agy":          {"Antigravity", "antigravity", 0xf5f8ff, 0x245be0},
+	"opencode":     {"OpenCode", "opencode", 0x211f20, 0xfafafa},
+	"pi":           {"Pi", "pi", 0xf4eadb, 0x30251a},
+	"gemini":       {"Gemini CLI", "geminicli", 0x185abc, 0xffffff},
+	"cursor-agent": {"Cursor Agent", "cursor", 0x181818, 0xf6f6f6},
+	"copilot":      {"GitHub Copilot", "githubcopilot", 0x252b36, 0xffffff},
+	"qwen":         {"Qwen Code", "qwen", 0x604aea, 0xffffff},
+	"kimi":         {"Kimi Code", "kimi", 0xf4f5ff, 0x171b25},
+	"trae":         {"TRAE CLI", "trae", 0x102622, 0x3df29a},
+	"modu_code":    {"Modu Code", "modu", 0x483092, 0xefeaff},
+}
+
 func iconName(name string) string {
+	if icon, ok := agentIcons[name]; ok {
+		return "brand:" + icon.brand
+	}
 	aliases := map[string]string{
 		"split-v": "columns-2", "split-h": "rows-2", "expand": "maximize-2",
 		"restore": "minimize-2", "close": "x", "device": desktopChrome.deviceIcon,
 		"fish": "square-terminal", "shell": "square-terminal", "git": "plus-minus-circle",
-		"codex": "brand:openai", "claude": "brand:claude", "node": "node-hex",
-		"bun": "brand:bun", "python": "brand:python", "editor": "brand:neovim",
+		"node": "node-hex",
+		"bun":  "brand:bun", "python": "brand:python", "editor": "brand:neovim",
 		"remote": "globe", "code": "file-code", "agent": "bot",
 	}
 	if v := aliases[name]; v != "" {
@@ -162,10 +184,10 @@ func (p painter) programTile(name string, x, y, w, h float32) {
 		glyph = "terminal"
 	}
 	switch name {
-	case "codex":
-		bg, fg = rgb(0xf7f7f7), rgb(0x1a1a1a)
-	case "claude":
-		bg, fg = rgb(0xd97757), rgb(0xffffff)
+	default:
+		if icon, ok := agentIcons[name]; ok {
+			bg, fg = rgb(icon.bg), rgb(icon.fg)
+		}
 	case "node":
 		bg, fg, glyph = rgb(0x5fa04e), rgb(0xffffff), "brand:nodedotjs"
 	case "bun":
@@ -195,9 +217,13 @@ func (p painter) tiltedProgramTile(name string, x, y, w, h, angle float32) {
 }
 func (p painter) symbol(name string, x, y, w, h float32) {
 	switch name {
-	case "fish", "shell", "git", "codex", "claude", "agent", "editor", "node", "bun", "python", "code", "remote":
+	case "fish", "shell", "git", "agent", "editor", "node", "bun", "python", "code", "remote":
 		p.programTile(name, x, y, w, h)
 	default:
+		if _, ok := agentIcons[name]; ok {
+			p.programTile(name, x, y, w, h)
+			return
+		}
 		size := min(w, h)
 		p.glyph(name, x+(w-size)/2, y+(h-size)/2, size, theme.Muted)
 	}

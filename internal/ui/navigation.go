@@ -176,59 +176,54 @@ func (a *app) restartFocused() {
 }
 
 func programTitle(s backend.Session) string {
-	state := s.State()
-	program, title, exited := strings.TrimPrefix(filepath.Base(state.Program), "-"), state.Title, state.Exited
-	if exited {
-		return "Session ended"
-	}
-	if state.Program == "" {
-		program = "Shell"
-		if title != "" {
-			program = strings.TrimPrefix(filepath.Base(title), "-")
-		}
-		if strings.Contains(program, ":") {
-			program = "Shell"
-		}
-	}
-	if backend.IsShellProgram(program) {
-		return program
-	}
-	names := map[string]string{"codex": "Codex", "claude": "Claude Code", "node": "Node", "python": "Python", "python3": "Python", "bun": "Bun", "lazygit": "Git Changes", "vim": "Vim", "nvim": "Neovim", "ssh": "SSH", "htop": "htop"}
-	if program == "ssh" && strings.HasPrefix(title, "ssh ") {
-		return "SSH " + strings.TrimPrefix(title, "ssh ")
-	}
-	if name := names[program]; name != "" {
-		return name
-	}
-	return program
+	title, _ := programPresentation(s.State())
+	return title
 }
+
 func programIcon(s backend.Session) string {
-	return titleIcon(programTitle(s))
+	_, icon := programPresentation(s.State())
+	return icon
 }
-func titleIcon(title string) string {
-	if title == "Git Changes" {
-		return "git"
+
+func programPresentation(state backend.Frame) (string, string) {
+	if state.Exited {
+		return "Session ended", "fish"
 	}
-	if strings.HasPrefix(title, "SSH ") {
-		return "remote"
+	program := strings.TrimPrefix(filepath.Base(state.Program), "-")
+	if state.Program == "" {
+		if state.Title == "" {
+			return "Shell", "fish"
+		}
+		program = strings.TrimPrefix(filepath.Base(state.Title), "-")
+		if strings.Contains(program, ":") {
+			return "Shell", "fish"
+		}
 	}
-	switch title {
-	case "Codex":
-		return "codex"
-	case "Claude Code":
-		return "claude"
-	case "Vim", "Neovim":
-		return "editor"
-	case "SSH":
-		return "remote"
-	case "Node":
-		return "node"
-	case "Python":
-		return "python"
-	case "Bun":
-		return "bun"
+	if key := backend.AgentCLI(program); key != "" {
+		if icon, ok := agentIcons[key]; ok {
+			return icon.title, key
+		}
 	}
-	return "fish"
+	switch program {
+	case "node", "nodejs":
+		return "Node", "node"
+	case "python", "python3":
+		return "Python", "python"
+	case "bun":
+		return "Bun", "bun"
+	case "lazygit", "Git Changes":
+		return "Git Changes", "git"
+	case "vim":
+		return "Vim", "editor"
+	case "nvim":
+		return "Neovim", "editor"
+	case "ssh":
+		if state.SSHHost != "" {
+			return "SSH " + state.SSHHost, "remote"
+		}
+		return "SSH", "remote"
+	}
+	return program, "fish"
 }
 
 // checkActivity marks background panes that need attention, and reports

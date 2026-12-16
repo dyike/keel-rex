@@ -38,7 +38,48 @@ func sshDestination(args []string) string {
 	return ""
 }
 
-func runtimeProgramName(name string) bool { return name == "node" || name == "nodejs" || name == "bun" }
+// AgentCLI returns the icon identity of a foreground executable. Hook support
+// is configured separately and is not implied by recognizing a program.
+func AgentCLI(name string) string {
+	name = strings.ToLower(programName(name))
+	switch name {
+	case "codex", "claude", "opencode", "pi", "agy", "gemini", "copilot", "kimi", "qwen", "trae":
+		return name
+	case "claude-code":
+		return "claude"
+	case "antigravity", "antigravity-cli":
+		return "agy"
+	case "cursor-agent", "agent":
+		return "cursor-agent"
+	case "gemini-cli":
+		return "gemini"
+	case "github-copilot", "github-copilot-cli":
+		return "copilot"
+	case "qwen-code":
+		return "qwen"
+	case "kimi-cli", "kimi-code":
+		return "kimi"
+	case "trae-cli", "traecli":
+		return "trae"
+	case "modu_code", "modu-code":
+		return "modu_code"
+	}
+	return ""
+}
+
+func pythonRuntime(name string) bool {
+	return name == "python" || name == "python3" || strings.HasPrefix(name, "python3.")
+}
+
+func runtimeProgramName(name string) bool {
+	return name == "node" || name == "nodejs" || name == "bun" || pythonRuntime(name)
+}
+
+var cliPackages = map[string]string{
+	"@openai/codex": "codex", "@anthropic-ai/claude-code": "claude", "@google/gemini-cli": "gemini",
+	"@qwen-code/qwen-code": "qwen", "@github/copilot": "copilot", "@mariozechner/pi-coding-agent": "pi",
+	"@earendil-works/pi-coding-agent": "pi", "opencode-ai": "opencode",
+}
 
 // Inspect the executable/script arguments, never prompt text or arbitrary
 // arguments following the script. A regular Node process retains its identity.
@@ -46,11 +87,16 @@ func identifyCLI(name string, args []string) string {
 	if len(args) == 0 {
 		return name
 	}
-	executable := filepath.Base(args[0])
-	if executable == "pi" || executable == "opencode" || executable == "codex" || executable == "claude" {
-		return executable
+	if cli := AgentCLI(args[0]); cli != "" {
+		return cli
 	}
 	if !runtimeProgramName(name) {
+		return name
+	}
+	if pythonRuntime(name) {
+		if len(args) > 1 && (filepath.Base(args[1]) == "kimi" || len(args) > 2 && args[1] == "-m" && args[2] == "kimi_cli") {
+			return "kimi"
+		}
 		return name
 	}
 	for i := 1; i < len(args); i++ {
@@ -66,15 +112,16 @@ func identifyCLI(name string, args []string) string {
 			continue
 		}
 		script := filepath.ToSlash(arg)
-		base := filepath.Base(script)
-		if base == "pi" || base == "opencode" {
-			return base
+		if cli := AgentCLI(script); cli != "" {
+			return cli
 		}
-		if base == "codex" || strings.Contains(script, "/@openai/codex/") {
-			return "codex"
+		for pkg, cli := range cliPackages {
+			if strings.Contains(script, "/"+pkg+"/") {
+				return cli
+			}
 		}
-		if base == "claude" || strings.Contains(script, "/@anthropic-ai/claude-code/") {
-			return "claude"
+		if strings.Contains(script, "/cursor-agent/") && filepath.Base(script) == "index.js" {
+			return "cursor-agent"
 		}
 		return name
 	}

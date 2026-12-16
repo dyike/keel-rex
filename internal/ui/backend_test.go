@@ -117,9 +117,26 @@ func feedOutput(t *testing.T, s backend.Session, text string) {
 	waitModel(t, func() bool { return s.State().Title == title })
 }
 func TestProgramIconsUseModelMetadata(t *testing.T) {
-	for _, program := range []string{"codex", "claude"} {
+	for program := range agentIcons {
 		if got := programIcon(&modelSession{state: backend.Frame{Program: program}}); got != program {
 			t.Fatalf("%s icon = %s", program, got)
+		}
+	}
+}
+
+func TestAgentIconAliases(t *testing.T) {
+	for program, want := range map[string]string{
+		"/bin/agy": "agy", "AGY.EXE": "agy", "antigravity": "agy", "claude-code": "claude", "agent": "cursor-agent",
+		"qwen-code": "qwen", "kimi-cli": "kimi", "trae-cli": "trae", "modu-code": "modu_code", "github-copilot": "copilot",
+		"zsh": "fish", "agency": "fish", "node": "node", "python3": "python",
+	} {
+		s := &modelSession{state: backend.Frame{Program: program, Title: "agy"}}
+		if got := programIcon(s); got != want {
+			t.Errorf("%s icon=%q, want %q", program, got, want)
+		}
+		s.state.Exited = true
+		if got := programIcon(s); got != "fish" {
+			t.Errorf("exited %s icon=%q", program, got)
 		}
 	}
 }
