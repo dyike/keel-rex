@@ -259,7 +259,7 @@ func (t *terminal) Layout(gtx core.C) core.D {
 				gtx.Execute(key.FocusCmd{Tag: t})
 				t.owner.focusPane(t.pane)
 				if e.Buttons.Contain(pointer.ButtonSecondary) {
-					t.owner.paneMenu(t.pane)
+					t.owner.menuClick.show(func() { t.owner.paneMenu(t.pane) })
 					continue
 				}
 				if e.Modifiers.Contain(key.ModShift) {

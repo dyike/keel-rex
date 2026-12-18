@@ -120,6 +120,7 @@ func (s *session) mouse(kind string, m uv.Mouse) {
 	if s.closed || s.exited {
 		return
 	}
+	s.checkSSHReturn()
 	switch kind {
 	case "press":
 		s.emu.SendMouse(uv.MouseClickEvent(m))

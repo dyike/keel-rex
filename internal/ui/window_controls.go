@@ -137,7 +137,7 @@ func (a *app) renderHeader(cx *el.Context, root *el.DivEl, w float32) {
 	a.renderTabs(cx, root, w)
 	if desktopChrome.trafficLights {
 		root.Child(a.railButton("Show sidebar", "columns-2", desktopChrome.hostLeft, func() { a.runCommand("sidebar") }))
-		root.Child(el.Div().ID("host-chip").Absolute().Left(desktopChrome.hostLeft+30).Top(7).H(el.Dp(30)).W(el.Dp(desktopChrome.hostWidth()-32)).Row().Gap(4).Items(el.Center).Rounded(8).Px(5).Hover(func(s *el.Style) { s.Bg(a.colors().hover) }).Role("button").Name("Switch session").OnClick(a.showSessionList).OnContextMenu(a.showSessionOptions).Child(el.Div().Grow().W(el.Dp(0)).Child(el.Text(a.currentSession().name).TextSize(12).MaxLines(1).Bold().TextColor(a.colors().text)), iconElement("chevron-down", 12)))
+		root.Child(el.Div().ID("host-chip").Absolute().Left(desktopChrome.hostLeft+30).Top(7).H(el.Dp(30)).W(el.Dp(desktopChrome.hostWidth()-32)).Row().Gap(4).Items(el.Center).Rounded(8).Px(5).Hover(func(s *el.Style) { s.Bg(a.colors().hover) }).Role("button").Name("Switch session").OnClick(a.showSessionList).OnContextMenu(a.contextClick(a.showSessionOptions)).Child(el.Div().Grow().W(el.Dp(0)).Child(el.Text(a.currentSession().name).TextSize(12).MaxLines(1).Bold().TextColor(a.colors().text)), iconElement("chevron-down", 12)))
 	} else {
 		root.Child(el.Div().ID("host-chip").Absolute().Left(desktopChrome.hostLeft).Top(5).W(el.Dp(desktopChrome.hostWidth())).H(el.Dp(34)).Role("button").Name("Host information").OnClick(a.toggleHostInfo))
 	}

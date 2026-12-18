@@ -94,3 +94,70 @@ func TestDragTabIntoNewWindow(t *testing.T) {
 		t.Fatal("window close did not return tab")
 	}
 }
+
+// AppKit menu tracking can consume the right release. Model that by dropping
+// the release if the popup becomes visible on press, just as the native loop
+// does, then use the button mask that Gio would retain for the next click.
+func TestTabClickAfterContextMenu(t *testing.T) {
+	if !nativeAvailable {
+		t.Skip("macOS native menu")
+	}
+	a := newApp(t.TempDir())
+	defer a.close()
+	a.newTab()
+	h := interactionView{view: &workspaceView{app: a, root: el.Root(a)}}
+	h.render()
+	bounds := tabBounds(&h.router)
+	x := float32(bounds[1].Min.X + 16)
+	h.pointer(pointer.Press, x, 20, time.Second, pointer.ButtonSecondary)
+	var held pointer.Buttons
+	if a.menuTab != nil {
+		held = pointer.ButtonSecondary
+	} else {
+		h.pointer(pointer.Release, x, 20, 1100*time.Millisecond, 0)
+	}
+	if a.menuTab != a.tabs[1] {
+		t.Fatal("right click did not open the tab menu")
+	}
+	a.closeOverlay()
+	h.render()
+	for i := range 4 {
+		target := i % 2
+		x = float32(bounds[target].Min.X + 16)
+		at := time.Duration(i+2) * time.Second
+		h.pointer(pointer.Press, x, 20, at, pointer.ButtonPrimary|held)
+		h.pointer(pointer.Release, x, 20, at+50*time.Millisecond, held)
+		if a.active != target {
+			t.Fatalf("click %d ignored after menu, held=%v active=%d", i, held, a.active)
+		}
+	}
+}
+
+func TestContextClickReleaseAndCancel(t *testing.T) {
+	if !nativeAvailable {
+		t.Skip("macOS native menu")
+	}
+	a := newApp(t.TempDir())
+	defer a.close()
+	h := interactionView{view: &workspaceView{app: a, root: el.Root(a)}}
+	h.render()
+	for i, pt := range []image.Point{{X: 135, Y: 20}, {X: 130, Y: 66}, {X: 130, Y: 160}} {
+		x, y := float32(pt.X), float32(pt.Y)
+		at := time.Duration(3*i+1) * time.Second
+		h.pointer(pointer.Press, x, y, at, pointer.ButtonSecondary)
+		if !a.menuClick.held || a.menuClick.pending == nil || a.overlayOpen() {
+			t.Fatalf("press at %v did not defer popup", pt)
+		}
+		h.pointer(pointer.Cancel, x, y, at+100*time.Millisecond, 0)
+		if a.menuClick.held || a.menuClick.pending != nil || a.overlayOpen() {
+			t.Fatalf("cancel at %v retained popup", pt)
+		}
+		h.pointer(pointer.Press, x, y, at+time.Second, pointer.ButtonSecondary)
+		h.pointer(pointer.Release, x, y, at+1100*time.Millisecond, 0)
+		if !a.overlayOpen() || a.menuClick.pending != nil {
+			t.Fatalf("release at %v did not open menu", pt)
+		}
+		a.closeOverlay()
+		h.render()
+	}
+}

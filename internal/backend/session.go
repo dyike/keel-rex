@@ -179,6 +179,8 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 					s.truncated = true
 				}
 			}
+			// Restore the primary screen before the shell draws its next prompt.
+			s.checkSSHReturn()
 			s.emu.Write(batch)
 			s.revision++
 			s.lastOutput = time.Now()
@@ -218,6 +220,39 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 	}()
 	return s, nil
 }
+
+// Called with s.mu held. The foreground process group switches back to the
+// launching shell before the next periodic process poll. Never treat a
+// failed foreground lookup or a switch to another job as an SSH exit.
+func (s *session) checkSSHReturn() {
+	if s.sshPID == 0 || s.closed || s.exited || s.sshPID == s.cmd.Process.Pid {
+		return
+	}
+	if s.master.ForegroundPID() == s.cmd.Process.Pid && IsShellProgram(s.cmd.Path) {
+		s.restoreSSHScreen()
+	}
+}
+
+// Apply DEC mode changes to the emulator only. An interrupted remote TUI
+// may leave mouse/resize reports flowing into the local shell. Do not send
+// a reset to the PTY or clear the shell's scrollback.
+func (s *session) restoreSSHScreen() {
+	s.sshPID, s.sshHost = 0, ""
+	s.emu.WriteString(ansi.ResetModeMouseX10 + ansi.ResetModeMouseNormal +
+		ansi.ResetModeMouseHighlight + ansi.ResetModeMouseButtonEvent +
+		ansi.ResetModeMouseAnyEvent + ansi.ResetModeMouseExtSgr +
+		ansi.ResetModeFocusEvent + ansi.ResetModeInBandResize)
+	if s.emu.IsAltScreen() {
+		s.emu.WriteString(ansi.ResetModeAltScreenSaveCursor + ansi.ResetModeAltScreen)
+	}
+	if !s.cursorVisible {
+		s.emu.WriteString(ansi.ShowCursor)
+	}
+	s.endActivity()
+	s.revision++
+	s.changed()
+}
+
 func (s *session) send(k uv.KeyEvent) {
 	if s.remote != nil {
 		if press, ok := k.(uv.KeyPressEvent); ok {
@@ -268,6 +303,7 @@ func (s *session) resize(cols, rows int) {
 		return
 	}
 	s.cols, s.rows = cols, rows
+	s.checkSSHReturn()
 	s.emu.Resize(cols, rows)
 	s.revision++
 	s.master.Resize(cols, rows)

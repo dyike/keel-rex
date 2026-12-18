@@ -72,6 +72,7 @@ type app struct {
 	directoryOpen, renameOpen, hostOpen bool
 	editFocus                           bool
 	renameText                          string
+	menuClick                           menuClick
 	menuTab                             *workspace
 	contextPane                         *pane
 	confirmTitle                        string
@@ -438,7 +439,7 @@ func (a *app) pane(cx *el.Context, p *pane, x, y, w, h float32) el.Element {
 		name = "Git Changes · " + shortPath(p.git.dir)
 		icon = "git"
 	}
-	head := el.Div().ID(fmt.Sprintf("pane-head-%d", p.id)).AnimatePose(pose, el.Tween(110*time.Millisecond, el.EaseOut)).OnClick(func() { a.focusPane(p) }).OnContextMenu(func() { a.paneMenu(p) }).Role("group").Name("Pane header " + strconv.Itoa(p.id)).Focusable(false).Row().H(el.Dp(26)).NoShrink().Items(el.Center).Gap(6).Child(el.Widget(core.Func(func(gtx core.C) core.D {
+	head := el.Div().ID(fmt.Sprintf("pane-head-%d", p.id)).AnimatePose(pose, el.Tween(110*time.Millisecond, el.EaseOut)).OnClick(func() { a.focusPane(p) }).OnContextMenu(a.contextClick(func() { a.paneMenu(p) })).Role("group").Name("Pane header " + strconv.Itoa(p.id)).Focusable(false).Row().H(el.Dp(26)).NoShrink().Items(el.Center).Gap(6).Child(el.Widget(core.Func(func(gtx core.C) core.D {
 		pp := painter{gtx, gtx.Metric.PxPerDp}
 		pp.glyph(icon, 1.75, 1.75, 14.5, colors.text)
 		return core.D{Size: image.Pt(gtx.Dp(18), gtx.Dp(18))}

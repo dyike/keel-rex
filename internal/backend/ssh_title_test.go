@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 func TestSSHStandIn(t *testing.T) {
 	if filepath.Base(os.Args[0]) == "ssh" {
+		// Simulate a remote full-screen app interrupted before mode cleanup.
+		fmt.Print("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25lREMOTE_TUI")
 		time.Sleep(time.Minute)
 	}
 }
@@ -51,7 +54,11 @@ func TestSSHDestinationSurvivesTitleChanges(t *testing.T) {
 		return Frame{}
 	}
 	s.text("./ssh -test.run=TestSSHStandIn buildhost\r", false)
+	waitScreen(t, s, "REMOTE_TUI")
 	f := waitProgram("ssh")
+	if !f.Alt || !f.Mouse || f.CursorVisible {
+		t.Fatal("remote modes lost during SSH")
+	}
 	if f.SSHHost != "buildhost" {
 		t.Fatalf("destination = %q", f.SSHHost)
 	}
@@ -74,6 +81,12 @@ func TestSSHDestinationSurvivesTitleChanges(t *testing.T) {
 	}
 	s.text("\x03", false)
 	f = waitProgram("sh")
+	if f.Alt || f.Mouse || !f.CursorVisible {
+		t.Fatal("SSH exit left remote terminal modes active")
+	}
+	waitScreen(t, s, "buildhost")
+	s.text("printf 'LOCAL_%s\\n' READY\r", false)
+	waitScreen(t, s, "LOCAL_READY")
 	r.apply(update{frame: f})
 	if f.SSHHost != "" || client.State().SSHHost != "" {
 		t.Fatal("destination survived SSH exit")

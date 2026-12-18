@@ -25,6 +25,9 @@ func (s *session) refreshProgram() {
 	s.mu.Unlock()
 	fg := master.ForegroundPID()
 	if fg <= 0 {
+		if sshPID != 0 {
+			return
+		}
 		fg = pid
 	}
 	out, e := exec.Command("ps", "-p", strconv.Itoa(fg), "-o", "comm=").Output()
@@ -49,6 +52,9 @@ func (s *session) refreshProgram() {
 	}
 	dir := processDirectory(fg)
 	s.mu.Lock()
+	if s.sshPID != 0 && !s.closed && !s.exited && IsShellProgram(name) && fg != s.sshPID {
+		s.restoreSSHScreen()
+	}
 	s.program = name
 	s.sshPID, s.sshHost = sshPID, sshHost
 	if dir != "" {

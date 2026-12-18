@@ -46,7 +46,7 @@ func (a *app) renderTabs(cx *el.Context, root *el.DivEl, w float32) {
 	for index, tab := range a.tabs {
 		index, tab := index, tab
 		id := fmt.Sprintf("tab-%p", tab)
-		item := el.Div().ID(id).W(el.Dp(0)).Grow().H(el.Dp(30)).Row().Items(el.Center).Px(padding).Gap(contentGap).Rounded(16).Role("button").Name("Terminal tab " + fmt.Sprint(index+1) + " · " + a.tabLabel(tab)).OnClick(func() { a.activate(index) }).OnDoubleClick(func() { a.activate(index); a.startRename() }).OnContextMenu(func() { a.tabMenu(tab) }).Hover(func(s *el.Style) { s.Bg(hoverColor) })
+		item := el.Div().ID(id).W(el.Dp(0)).Grow().H(el.Dp(30)).Row().Items(el.Center).Px(padding).Gap(contentGap).Rounded(16).Role("button").Name("Terminal tab " + fmt.Sprint(index+1) + " · " + a.tabLabel(tab)).OnClick(func() { a.activate(index) }).OnDoubleClick(func() { a.activate(index); a.startRename() }).OnContextMenu(a.contextClick(func() { a.tabMenu(tab) })).Hover(func(s *el.Style) { s.Bg(hoverColor) })
 		if index == a.active {
 			item.Bg(c.active)
 		}

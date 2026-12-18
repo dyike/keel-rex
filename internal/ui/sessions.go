@@ -326,7 +326,7 @@ func (a *app) sessionPopover(cx *el.Context, w, h float32) {
 				button.Child(el.Text(row.Hint).TextSize(11).TextColor(c.muted))
 			}
 			if row.ID == "check" {
-				button.OnContextMenu(a.showSessionOptions)
+				button.OnContextMenu(a.contextClick(a.showSessionOptions))
 			}
 			list.Child(button)
 		}

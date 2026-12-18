@@ -124,7 +124,7 @@ func (a *app) sidebar(cx *el.Context, root *el.DivEl, h float32) float32 {
 					}
 				}
 				groupID := fmt.Sprintf("group-%p", tab)
-				group := el.Div().ID(groupID).NoShrink().Row().Items(el.Center).H(el.Dp(30)).Px(8).Gap(6).Rounded(7).Role("button").Name("Workspace " + workspaceName(tab)).OnClick(show).OnDoubleClick(func() { show(); b.startRename() }).OnContextMenu(func() { b.tabMenu(tab) }).Hover(func(s *el.Style) { s.Bg(c.hover) })
+				group := el.Div().ID(groupID).NoShrink().Row().Items(el.Center).H(el.Dp(30)).Px(8).Gap(6).Rounded(7).Role("button").Name("Workspace " + workspaceName(tab)).OnClick(show).OnDoubleClick(func() { show(); b.startRename() }).OnContextMenu(a.contextClick(func() { b.tabMenu(tab) })).Hover(func(s *el.Style) { s.Bg(c.hover) })
 				group.Child(el.Div().Grow().W(el.Dp(0)).Child(el.Text(workspaceName(tab)).TextSize(11.5).Bold().TextColor(c.muted).MaxLines(1)))
 				if cx.Hovered(groupID) {
 					group.Child(el.Div().Px(6).Py(3).Rounded(5).Bg(c.active).Role("button").Name("Move workspace to new window").OnClick(func() { b.detachTab(tab) }).Child(el.Text("Move out ↗").TextSize(11).TextColor(c.text)))
@@ -144,7 +144,7 @@ func (a *app) sidebar(cx *el.Context, root *el.DivEl, h float32) float32 {
 						dir = shortPath(p.git.dir)
 					}
 					active := a == b && a.focused == p
-					row := el.Div().NoShrink().Role("button").Name("Select " + title).Row().Items(el.Center).Gap(8).H(el.Dp(32)).Px(9).Rounded(9).OnClick(func() { show(); b.focusPane(p) }).OnContextMenu(func() { show(); b.paneMenu(p) }).Hover(func(s *el.Style) { s.Bg(c.hover) })
+					row := el.Div().NoShrink().Role("button").Name("Select " + title).Row().Items(el.Center).Gap(8).H(el.Dp(32)).Px(9).Rounded(9).OnClick(func() { show(); b.focusPane(p) }).OnContextMenu(a.contextClick(func() { show(); b.paneMenu(p) })).Hover(func(s *el.Style) { s.Bg(c.hover) })
 					if active {
 						row.Bg(c.active).Border(1, c.border)
 					}
