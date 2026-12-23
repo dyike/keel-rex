@@ -49,6 +49,9 @@ type session struct {
 	watchMu                       sync.Mutex
 	watchers                      map[chan struct{}]struct{}
 	mouseTracking                 bool
+	clipboardOffer                string
+	clipboardTime                 time.Time
+	clipboardWait                 chan string
 	inputDone                     chan struct{}
 	mu                            sync.Mutex
 	emu                           *vt.Emulator
@@ -73,6 +76,7 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 	s.installStatus()
 	s.installResume()
 	s.emu.RegisterOscHandler(1337, s.inlineFile)
+	s.emu.RegisterOscHandler(52, s.offerClipboard)
 	// History is kept to 10000 lines, and to 8 MB packed: richly colored
 	// output takes more per line.
 	history := options.HistoryLines
@@ -94,6 +98,7 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 	}, DisableMode: func(m ansi.Mode) {
 		if mouseMode(m) {
 			s.mouseTracking = false
+			s.resetClipboard()
 		}
 	}})
 	if len(command) > 0 {
@@ -264,6 +269,7 @@ func (s *session) send(k uv.KeyEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.closed && !s.exited {
+		s.resetClipboard()
 		s.emu.SendKey(k)
 	}
 }

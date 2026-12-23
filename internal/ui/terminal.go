@@ -45,6 +45,7 @@ type terminal struct {
 	selectionScrollAt      time.Time
 	extendSelection        bool
 	pendingCopy            chan selectionCopy
+	appCopy                bool
 	cols, rows             int
 	cells                  []uv.Cell
 	rowVersions            []uint64 // of the rows in cells, see session.syncRows
@@ -189,6 +190,7 @@ func (t *terminal) Layout(gtx core.C) core.D {
 			if k.Code != 0 {
 				t.scroll = 0
 				t.clearSelection()
+				t.appCopy = e.Modifiers.Contain(key.ModCtrl) && e.Name == "Y"
 				t.session.SendKey(k)
 			}
 		case transfer.DataEvent:
@@ -236,10 +238,12 @@ func (t *terminal) Layout(gtx core.C) core.D {
 				kind := ""
 				switch e.Kind {
 				case pointer.Press:
+					t.clearSelection()
 					kind = "press"
 				case pointer.Release:
 					kind = "release"
 				case pointer.Drag:
+					t.appCopy = true
 					kind = "drag"
 				case pointer.Scroll:
 					kind = "scroll"
@@ -262,7 +266,10 @@ func (t *terminal) Layout(gtx core.C) core.D {
 					t.owner.menuClick.show(func() { t.owner.paneMenu(t.pane) })
 					continue
 				}
-				if e.Modifiers.Contain(key.ModShift) {
+				if mouse {
+					t.clearSelection()
+					t.anchor, t.caret = idx, idx
+				} else if e.Modifiers.Contain(key.ModShift) {
 					t.caret = idx
 					t.hasSelection = true
 				} else {

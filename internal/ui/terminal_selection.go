@@ -23,10 +23,13 @@ type selectionCopy struct {
 
 // Read a remote selection without blocking terminal input or rendering.
 func (t *terminal) copySelection() {
-	if !t.hasSelection && t.anchor == t.caret {
-		return
-	}
 	sel := t.selectionRange()
+	if !t.hasSelection && t.anchor == t.caret {
+		if !t.appCopy {
+			return
+		}
+		sel = backend.Selection{OSC52: true}
+	}
 	// Each copy owns its result channel; a late response cannot overwrite a
 	// newer copy. Only Layout writes terminal fields or the clipboard.
 	result := make(chan selectionCopy, 1)
@@ -48,12 +51,16 @@ func (t *terminal) flushCopy(gtx core.C) {
 			}
 			return
 		}
+		if result.text == "" {
+			return
+		}
 		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(result.text))})
 	default:
 	}
 }
 
 func (t *terminal) clearSelection() {
+	t.appCopy = false
 	t.hasSelection, t.selecting = false, false
 	t.anchor = t.caret
 	t.selectionScrollAt = time.Time{}

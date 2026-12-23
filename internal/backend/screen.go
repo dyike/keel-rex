@@ -123,6 +123,7 @@ func (s *session) mouse(kind string, m uv.Mouse) {
 	s.checkSSHReturn()
 	switch kind {
 	case "press":
+		s.resetClipboard()
 		s.emu.SendMouse(uv.MouseClickEvent(m))
 	case "release":
 		s.emu.SendMouse(uv.MouseReleaseEvent(m))

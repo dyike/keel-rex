@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/base64"
 	"fmt"
 	"github.com/dyike/keel-rex/internal/backend"
 	"image"
@@ -437,6 +438,37 @@ func TestTerminalCopyAndReflowAtPaneWidths(t *testing.T) {
 					t.Fatalf("width %d: clipboard %q, want %q", h.term.cols, got, want)
 				}
 				h.wheel(100)
+			}
+		})
+	}
+}
+
+func TestTerminalMouseCopy(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("server=%v", remote), func(t *testing.T) {
+			h := newSelectionHarness(t, 1, remote, 100)
+			feedOutput(t, h.backend, "\x1b[?1049h\x1b[H\x1b[2J\x1b[?1006h\x1b[?1002hlineOne\r\nabc1234567890xyz")
+			h.render()
+			if !h.backend.State().Mouse {
+				t.Fatal("fixture missing mouse mode")
+			}
+			drag := func(mod key.Modifiers) {
+				h.pointer(pointer.Press, 3, 1, pointer.ButtonPrimary, mod)
+				h.pointer(pointer.Move, 12, 1, pointer.ButtonPrimary, mod)
+				h.pointer(pointer.Release, 12, 1, 0, mod)
+			}
+			drag(key.ModShift)
+			if got := h.copy(); got != "1234567890" {
+				t.Errorf("shift selection: %q", got)
+			}
+			drag(0)
+			feedOutput(t, h.backend, "\x1b]52;c;"+base64.StdEncoding.EncodeToString([]byte("中文\n1234567890"))+"\a")
+			h.render()
+			if _, _, ok := h.router.WriteClipboard(); ok {
+				t.Fatal("OSC wrote without explicit copy")
+			}
+			if got := h.copy(); got != "中文\n1234567890" {
+				t.Fatalf("Cmd+C: %q", got)
 			}
 		})
 	}
