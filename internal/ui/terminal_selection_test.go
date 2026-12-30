@@ -473,3 +473,54 @@ func TestTerminalMouseCopy(t *testing.T) {
 		})
 	}
 }
+
+// Older servers decode Selection without the OSC52 field.
+type legacyCopySession struct{ backend.Session }
+
+func (s legacyCopySession) Copy(sel backend.Selection) (string, error) {
+	sel.OSC52 = false
+	return s.Session.Copy(sel)
+}
+
+func TestTerminalDragCopyFallback(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			h := newSelectionHarness(t, 1, true, 100)
+			feedOutput(t, h.backend, "\x1b[?1049h\x1b[H\x1b[2J\x1b[?1006h\x1b[?1002hfirst\r\nabc1234567890xyz")
+			h.render()
+			if legacy {
+				h.term.session = legacyCopySession{h.backend}
+			}
+			h.pointer(pointer.Press, 3, 1, pointer.ButtonPrimary, 0)
+			h.pointer(pointer.Move, 13, 1, pointer.ButtonPrimary, 0)
+			h.pointer(pointer.Release, 13, 1, 0, 0)
+			feedOutput(t, h.backend, "\x1b[2;1HabcXXXXXXXXXXxyz")
+			h.render()
+			if got := h.copy(); got != "1234567890" {
+				t.Fatalf("fallback %q", got)
+			}
+		})
+	}
+}
+
+func TestTerminalRepeatedDragCopy(t *testing.T) {
+	h := newSelectionHarness(t, 1, false, 100)
+	feedOutput(t, h.backend, "\x1b[?1049h\x1b[H\x1b[2J\x1b[?1006h\x1b[?1002h第一行\r\n第二行")
+	h.render()
+	h.term.session = legacyCopySession{h.backend}
+	for _, c := range []struct {
+		x, y, ex, ey float32
+		want         string
+	}{
+		{6, 1, 0, 0, "第一行\n第二行"},
+		{0, 0, 4, 0, "第一"},
+		{2, 1, 6, 1, "二行"},
+	} {
+		h.pointer(pointer.Press, c.x, c.y, pointer.ButtonPrimary, 0)
+		h.pointer(pointer.Move, c.ex, c.ey, pointer.ButtonPrimary, 0)
+		h.pointer(pointer.Release, c.ex, c.ey, 0, 0)
+		if got := h.copy(); got != c.want {
+			t.Fatalf("copy=%q want %q", got, c.want)
+		}
+	}
+}

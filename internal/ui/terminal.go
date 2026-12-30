@@ -46,6 +46,8 @@ type terminal struct {
 	extendSelection        bool
 	pendingCopy            chan selectionCopy
 	appCopy                bool
+	appAnchor, appEnd      int
+	dragText               string
 	cols, rows             int
 	cells                  []uv.Cell
 	rowVersions            []uint64 // of the rows in cells, see session.syncRows
@@ -239,11 +241,16 @@ func (t *terminal) Layout(gtx core.C) core.D {
 				switch e.Kind {
 				case pointer.Press:
 					t.clearSelection()
+					t.appAnchor = m.Y*t.cols + m.X
 					kind = "press"
 				case pointer.Release:
+					if t.appCopy {
+						t.dragText = t.visibleDragText()
+					}
 					kind = "release"
 				case pointer.Drag:
 					t.appCopy = true
+					t.appEnd = m.Y*t.cols + min(t.cols, m.X)
 					kind = "drag"
 				case pointer.Scroll:
 					kind = "scroll"

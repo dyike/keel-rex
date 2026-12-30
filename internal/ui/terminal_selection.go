@@ -12,6 +12,25 @@ import (
 	"github.com/dyike/keel/ui/core"
 )
 
+// Capture the visible cells on release, before another SSH redraw. Unlike
+// Rex's inclusive selection, modu_code ends just before the far endpoint.
+func (t *terminal) visibleDragText() string {
+	start, end := min(t.appAnchor, t.appEnd), max(t.appAnchor, t.appEnd)
+	if start < 0 || end > len(t.cells) || start == end || t.cols <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	for start < end {
+		stop := min(end, (start/t.cols+1)*t.cols)
+		b.WriteString(backend.RowText(t.cells[start:stop]))
+		if stop < end {
+			b.WriteByte('\n')
+		}
+		start = stop
+	}
+	return b.String()
+}
+
 func (t *terminal) selectionRange() backend.Selection {
 	return backend.Selection{Anchor: t.anchor, Caret: t.caret, Cols: t.cols, Epoch: t.viewFrame.HistoryEpoch, Alt: t.viewFrame.Alt}
 }
@@ -25,7 +44,7 @@ type selectionCopy struct {
 func (t *terminal) copySelection() {
 	sel := t.selectionRange()
 	if !t.hasSelection && t.anchor == t.caret {
-		if !t.appCopy {
+		if !t.appCopy || t.pendingCopy != nil {
 			return
 		}
 		sel = backend.Selection{OSC52: true}
@@ -34,8 +53,14 @@ func (t *terminal) copySelection() {
 	// newer copy. Only Layout writes terminal fields or the clipboard.
 	result := make(chan selectionCopy, 1)
 	t.pendingCopy = result
+	session, fallback := t.session, t.dragText
 	go func() {
-		text, err := t.session.Copy(sel)
+		text, err := session.Copy(sel)
+		// Old servers reject an OSC-only range. A filtered OSC52 request also
+		// leaves no offer. Never substitute screen text for Ctrl+Y or Shift-copy.
+		if sel.OSC52 && fallback != "" && (err != nil || text == "") {
+			text, err = fallback, nil
+		}
 		result <- selectionCopy{text: text, err: err}
 		core.Update(func() {})
 	}()
@@ -60,7 +85,12 @@ func (t *terminal) flushCopy(gtx core.C) {
 }
 
 func (t *terminal) clearSelection() {
+	if t.appCopy {
+		t.pendingCopy = nil
+	}
 	t.appCopy = false
+	t.dragText = ""
+	t.appAnchor, t.appEnd = 0, 0
 	t.hasSelection, t.selecting = false, false
 	t.anchor = t.caret
 	t.selectionScrollAt = time.Time{}
