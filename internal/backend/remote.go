@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"net"
+	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,14 +40,29 @@ func connectSession(dir, id, cwd string) (*session, error) {
 		}
 		id = r.ID
 	}
-	conn, e := net.DialTimeout("unix", socketPath(dir), time.Second)
+	conn, r, first, e := openWatch(dir, id, 0)
 	if e != nil {
 		return nil, e
 	}
+	s := &session{cwd: cwd, done: make(chan struct{})}
+	remote := &remoteSession{dir: dir, id: id, owner: s, wake: make(chan struct{}, 1), stop: make(chan struct{}), watch: conn}
+	s.remote = remote
+	remote.apply(first)
+	s.cols, s.rows = first.frame.Cols, first.frame.Rows
+	go remote.read(r)
+	go remote.run()
+	return s, nil
+}
+
+func openWatch(dir, id string, scroll int) (net.Conn, *bufio.Reader, update, error) {
+	conn, e := net.DialTimeout("unix", socketPath(dir), time.Second)
+	if e != nil {
+		return nil, nil, update{}, e
+	}
 	conn.SetDeadline(time.Now().Add(3 * time.Second))
-	if e = json.NewEncoder(conn).Encode(rpcRequest{Op: "watch", ID: id}); e != nil {
+	if e = json.NewEncoder(conn).Encode(rpcRequest{Op: "watch", ID: id, Scroll: scroll}); e != nil {
 		conn.Close()
-		return nil, e
+		return nil, nil, update{}, e
 	}
 	r := bufio.NewReaderSize(conn, 64<<10)
 	var buf []byte
@@ -53,19 +70,12 @@ func connectSession(dir, id, cwd string) (*session, error) {
 	if e != nil {
 		conn.Close()
 		if e.Error() == "EOF" || e.Error() == "unexpected EOF" {
-			return nil, errSessionUnavailable
+			return nil, nil, update{}, errSessionUnavailable
 		}
-		return nil, e
+		return nil, nil, update{}, e
 	}
 	conn.SetDeadline(time.Time{})
-	s := &session{cwd: cwd, done: make(chan struct{})}
-	remote := &remoteSession{dir: dir, id: id, owner: s, wake: make(chan struct{}, 1), stop: make(chan struct{}), watch: conn}
-	s.remote = remote
-	remote.apply(first)
-	s.cols, s.rows = first.frame.Cols, first.frame.Rows
-	go remote.read(r, buf)
-	go remote.run()
-	return s, nil
+	return conn, r, first, nil
 }
 
 var errSessionUnavailable = sessionError("session unavailable")
@@ -108,6 +118,8 @@ func (r *remoteSession) setScroll(lines int) {
 func (r *remoteSession) finish(end bool) {
 	r.once.Do(func() {
 		close(r.stop)
+		r.writeMu.Lock()
+		defer r.writeMu.Unlock()
 		if r.watch != nil {
 			r.watch.Close()
 		}
@@ -134,38 +146,97 @@ func (r *remoteSession) run() {
 		r.mu.Unlock()
 		for _, req := range queue {
 			req.ID = r.id
-			if _, e := callServer(r.dir, req); e != nil {
-				r.failed(e.Error())
-				return
+			_, e := callServer(r.dir, req)
+			// Only retry failed dials. A lost response may already have executed.
+			if serverAbsent(e) && r.recoverParser() {
+				_, e = callServer(r.dir, req)
 			}
-		}
-		if scroll != sent && r.watch != nil {
-			r.writeMu.Lock()
-			r.watch.SetWriteDeadline(time.Now().Add(3 * time.Second))
-			e := json.NewEncoder(r.watch).Encode(rpcRequest{Scroll: scroll})
-			r.writeMu.Unlock()
 			if e != nil {
 				r.failed(e.Error())
 				return
 			}
+		}
+		if scroll != sent {
+			r.writeMu.Lock()
+			if r.watch == nil {
+				r.writeMu.Unlock()
+				continue
+			}
+			r.watch.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			e := json.NewEncoder(r.watch).Encode(rpcRequest{Scroll: scroll})
+			if e != nil {
+				r.watch.Close()
+			}
+			r.writeMu.Unlock()
 			sent = scroll
 		}
 	}
 }
 
-// read applies the server's updates until the connection ends.
-func (r *remoteSession) read(br *bufio.Reader, buf []byte) {
+// Concurrent panes share one restart. Only restart if the original PTY
+// still exists: an intentional shutdown must never recreate a workspace.
+var restartMu sync.Mutex
+
+func (r *remoteSession) recoverParser() bool {
+	if filepath.Base(r.dir) != terminalName {
+		return false
+	}
+	select {
+	case <-r.stop:
+		return false
+	case <-time.After(200 * time.Millisecond):
+	}
+	restartMu.Lock()
+	defer restartMu.Unlock()
+	select {
+	case <-r.stop:
+		return false
+	default:
+	}
+	ids, err := keeperList(filepath.Dir(r.dir))
+	if err != nil || !slices.Contains(ids, r.id) {
+		return false
+	}
+	return ensureServer(r.dir) == nil
+}
+
+func (r *remoteSession) read(br *bufio.Reader) {
+	var buf []byte
 	for {
-		u, e := readUpdate(br, &buf)
-		if e != nil {
-			select {
-			case <-r.stop:
-			default:
-				r.failed(e.Error())
-			}
-			return
+		u, err := readUpdate(br, &buf)
+		if err == nil {
+			r.apply(u)
+			continue
 		}
-		r.apply(u)
+		if r.recoverParser() {
+			r.mu.Lock()
+			scroll := r.scroll
+			r.mu.Unlock()
+			conn, next, first, e := openWatch(r.dir, r.id, scroll)
+			if e == nil {
+				r.writeMu.Lock()
+				select {
+				case <-r.stop:
+					r.writeMu.Unlock()
+					conn.Close()
+					return
+				default:
+				}
+				r.watch.Close()
+				r.watch = conn
+				r.writeMu.Unlock()
+				br = next
+				r.apply(first)
+				continue
+			}
+			err = e
+		}
+		select {
+		case <-r.stop:
+		default:
+			r.failed(err.Error())
+		}
+		return
 	}
 }
 
@@ -241,6 +312,11 @@ func (r *remoteSession) apply(u update) {
 func (r *remoteSession) failed(message string) {
 	s := r.owner
 	s.mu.Lock()
+	if s.frame.Exited {
+		s.mu.Unlock()
+		r.finish(false)
+		return
+	}
 	s.exited = true
 	s.frame.Program = ""
 	s.frame.Exited = true

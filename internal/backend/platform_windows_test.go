@@ -1,30 +1,11 @@
 package backend
 
 import (
-	"flag"
-	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
-
-// The test binary can also act as a detached session service, exercising the
-// same launcher and RPC handshake as go run rather than an in-process stub.
-func TestMain(m *testing.M) {
-	server := flag.Bool("server", false, "Run Windows test session service")
-	dir := flag.String("state-dir", "", "Test session data directory")
-	flag.Parse()
-	if *server {
-		if err := runSessionServer(*dir); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	os.Exit(m.Run())
-}
 
 func TestWindowsHostDetails(t *testing.T) {
 	details := (HostInspector{}).Details()

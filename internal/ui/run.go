@@ -92,7 +92,7 @@ func Run(options Options) {
 			if e == nil {
 				a.openWorkspace()
 				if svc, ok := service.(*backend.DesktopService); ok && svc.LegacySessions() {
-					a.notice = "Older terminals keep their running processes. Open a new tab for agent status and progress."
+					a.notice = "Existing terminals stay connected. New tabs use the upgraded server."
 				}
 			}
 			mark("app")

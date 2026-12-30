@@ -118,7 +118,13 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 	if len(command) == 0 && runtime.GOOS != "windows" {
 		s.cmd.Env = append(s.cmd.Env, "SHELL="+shell)
 	}
-	m, e := startTerminal(s.cmd, 80, 24)
+	var m terminalPTY
+	var e error
+	if options.managed {
+		m, e = s.attachKeeper(&options)
+	} else {
+		m, e = startTerminal(s.cmd, 80, 24)
+	}
 	if e != nil {
 		s.emu.Close()
 		return nil, e
@@ -178,11 +184,7 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 			}
 			s.mu.Lock()
 			if options.capture {
-				n := min(len(batch), (1<<20)-len(s.output))
-				s.output = append(s.output, batch[:n]...)
-				if n < len(batch) {
-					s.truncated = true
-				}
+				s.captureOutput(batch)
 			}
 			// Restore the primary screen before the shell draws its next prompt.
 			s.checkSSHReturn()
@@ -202,6 +204,8 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 			s.exitCode = -1
 			if ee, ok := e.(*exec.ExitError); ok {
 				s.exitCode = ee.ExitCode()
+			} else if kept, ok := m.(*keeperTerminal); ok && kept.code != 0 {
+				s.exitCode = kept.code
 			}
 		}
 		s.endActivity()
@@ -224,6 +228,14 @@ func newSessionWithOptions(options SessionOptions) (*session, error) {
 		s.notify()
 	}()
 	return s, nil
+}
+
+func (s *session) captureOutput(data []byte) {
+	n := min(len(data), (1<<20)-len(s.output))
+	s.output = append(s.output, data[:n]...)
+	if n < len(data) {
+		s.truncated = true
+	}
 }
 
 // Called with s.mu held. The foreground process group switches back to the
@@ -335,7 +347,8 @@ func (s *session) close() {
 	// ConPTY shutdown waits for its output to drain. Keep it outside the
 	// emulator lock and UI callback so the reader can finish draining.
 	go func() {
-		if running {
+		_, kept := m.(*keeperTerminal)
+		if running || kept {
 			m.Hangup()
 		}
 		m.Close()

@@ -32,7 +32,22 @@ func main() {
 	flag.BoolVar(&options.Snake, "snake", false, "Run bundled Snake in the current terminal")
 	server := flag.Bool("server", false, "Run persistent PTY session service")
 	end := flag.Bool("end-sessions", false, "End all sessions, clear the saved workspace, and stop the service")
+	keeper := flag.Bool("pty-keeper", false, "Host persistent terminal processes")
 	flag.Parse()
+	if *keeper {
+		if *end {
+			log.Fatal("cannot combine -pty-keeper and -end-sessions")
+		}
+		root := options.StateDirectory
+		if root == "" {
+			log.Fatal("-pty-keeper requires -state-dir")
+		}
+		debug.SetMemoryLimit(128 << 20)
+		if err := backend.RunKeeper(root); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *end && (*server || options.Ephemeral || options.Snake || options.Screenshot != "") {
 		log.Fatal("-end-sessions cannot be combined with -server, -ephemeral, -snake, or -screenshot")
 	}

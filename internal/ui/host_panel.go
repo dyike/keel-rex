@@ -49,6 +49,15 @@ func (a *app) hostPanel(width float32) *el.DivEl {
 		server, sessions = "Disconnected", "Unavailable"
 		if status.Connected {
 			server = fmt.Sprintf("pid %d", status.PID)
+			if status.Build != "" {
+				server += fmt.Sprintf(" · build %.8s", status.Build)
+			}
+			if status.KeeperPID > 0 {
+				note = fmt.Sprintf("PTY keeper · pid %d. Shells and SSH connections stay running across terminal service updates.", status.KeeperPID)
+			}
+			if status.Older > 0 {
+				note += fmt.Sprintf(" %d older server(s) still host legacy terminals.", status.Older)
+			}
 			if status.Uptime != "" {
 				server += " · up " + status.Uptime
 			}

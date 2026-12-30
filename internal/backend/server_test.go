@@ -2,12 +2,45 @@ package backend
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// The test binary can also act as a detached session service, exercising the
+// same launcher and RPC handshake as go run rather than an in-process stub.
+func TestMain(m *testing.M) {
+	server := flag.Bool("server", false, "Run test session service")
+	dir := flag.String("state-dir", "", "Test session data directory")
+	keeper := flag.Bool("pty-keeper", false, "Run test PTY keeper")
+	flag.Parse()
+	if *keeper {
+		if err := RunKeeper(*dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *server {
+		var err error
+		if build := os.Getenv("REX_TEST_PARSER_BUILD"); build != "" {
+			err = runSessionServerBuild(*dir, build)
+		} else {
+			err = runSessionServer(*dir)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func TestLegacyServerRequiresExplicitShutdown(t *testing.T) {
 	dir := t.TempDir()
@@ -71,9 +104,16 @@ func TestEnsureServerAcceptsCurrentProtocol(t *testing.T) {
 
 func testServer(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	build, err := runningBuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testServerBuild(t, t.TempDir(), build)
+}
+func testServerBuild(t *testing.T, dir, build string) string {
+	t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- runSessionServer(dir) }()
+	go func() { done <- runSessionServerBuild(dir, build) }()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		if _, e := callServer(dir, rpcRequest{Op: "hello"}); e == nil {
 			t.Cleanup(func() {
@@ -221,11 +261,14 @@ func TestDesktopServiceWithLegacyDaemon(t *testing.T) {
 			c.Close()
 		}
 	}()
+	t.Setenv("KEEL_REX_SERVER", "")
 	d := NewDesktopService(dir)
+	defer endSessionServer(filepath.Join(dir, terminalName))
+	companion := NewService(filepath.Join(dir, companionName))
 	done := make(chan error, 1)
-	go func() { done <- d.companion.Run() }()
+	go func() { done <- companion.Run() }()
 	for i := 0; i < 100; i++ {
-		if _, err = callServer(d.companion.dir, rpcRequest{Op: "hello"}); err == nil {
+		if _, err = callServer(companion.dir, rpcRequest{Op: "hello"}); err == nil {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -233,7 +276,7 @@ func TestDesktopServiceWithLegacyDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { d.companion.Shutdown(); <-done }()
+	defer func() { companion.Shutdown(); <-done }()
 	if err = d.Ensure(); err != nil || !d.LegacySessions() {
 		t.Fatal(err)
 	}

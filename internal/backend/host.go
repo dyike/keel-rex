@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,9 @@ type ServerStats struct {
 	Open, Running int
 }
 type HostStatus struct {
+	KeeperPID                            int
+	Build                                string
+	Older                                int
 	Connected, Loaded, Local, WindowOnly bool
 	PID                                  int
 	Uptime                               string
@@ -77,7 +81,13 @@ func readHostStatus(dir string, sessions []Session, started time.Time) HostStatu
 				return status
 			}
 		}
-		status.Connected, status.PID = true, r.PID
+		status.Connected, status.PID, status.Build = true, r.PID, r.Build
+		if r.Managed {
+			var list KeeperInventory
+			if keeperCall(filepath.Dir(dir), "List", 0, &list) == nil {
+				status.KeeperPID = list.PID
+			}
+		}
 		if r.Stats != nil {
 			status.Open, status.Running = r.Stats.Open, r.Stats.Running
 			status.Uptime = formatUptime(time.Since(r.Stats.Started))

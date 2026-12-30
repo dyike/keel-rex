@@ -26,7 +26,22 @@ func main() {
 	dir := flag.String("state-dir", "", "Session data directory")
 	end := flag.Bool("end-sessions", false, "End sessions and stop the service")
 	flag.Bool("server", true, "Run session service (accepted for desktop compatibility)")
+	keeper := flag.Bool("pty-keeper", false, "Host persistent terminal processes")
 	flag.Parse()
+	if *keeper {
+		if *end {
+			log.Fatal("cannot combine -pty-keeper and -end-sessions")
+		}
+		root := *dir
+		if root == "" {
+			log.Fatal("-pty-keeper requires -state-dir")
+		}
+		debug.SetMemoryLimit(128 << 20)
+		if err := backend.RunKeeper(root); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *dir == "" {
 		*dir = backend.StateDirectory()
 	}

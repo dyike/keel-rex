@@ -37,6 +37,9 @@ type rpcRequest struct {
 	Layout                  json.RawMessage `json:",omitempty"`
 }
 type rpcResponse struct {
+	Managed      bool            `json:",omitempty"`
+	Build        string          `json:",omitempty"`
+	Draining     bool            `json:",omitempty"`
 	IDs          []string        `json:",omitempty"`
 	Truncated    bool            `json:",omitempty"`
 	Stats        *ServerStats    `json:",omitempty"`
@@ -103,6 +106,22 @@ func ensureServer(dir string) error {
 	if r, e := callServer(dir, rpcRequest{Op: "hello"}); e == nil {
 		return checkServerProtocol(dir, r)
 	}
+	if err := launchBackend(dir, "-server"); err != nil {
+		return err
+	}
+	var e error
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var r rpcResponse
+		if r, e = callServer(dir, rpcRequest{Op: "hello"}); e == nil {
+			return checkServerProtocol(dir, r)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	return fmt.Errorf("session server did not start: %w", e)
+}
+
+func launchBackend(dir, mode string) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
@@ -118,20 +137,12 @@ func ensureServer(dir string) error {
 	if configured := os.Getenv("KEEL_REX_SERVER"); configured != "" {
 		exe = configured
 	}
-	cmd := exec.Command(exe, "-server", "-state-dir", dir)
+	cmd := exec.Command(exe, mode, "-state-dir", dir)
 	cmd.Stdout, cmd.Stderr = log, log
 	if e = startSessionServer(cmd); e != nil {
 		return e
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		var r rpcResponse
-		if r, e = callServer(dir, rpcRequest{Op: "hello"}); e == nil {
-			return checkServerProtocol(dir, r)
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	return fmt.Errorf("session server did not start: %w", e)
+	return nil
 }
 
 func checkServerProtocol(dir string, r rpcResponse) error {
@@ -148,6 +159,36 @@ func endSessionServer(dir string) error {
 	return e
 }
 func runSessionServer(dir string) error {
+	build, err := runningBuild()
+	if err != nil {
+		return err
+	}
+	if filepath.Base(dir) == terminalName {
+		old, e := callServer(dir, rpcRequest{Op: "hello"})
+		if e == nil && old.Managed && old.Build != build {
+			if err := checkServerProtocol(dir, old); err != nil {
+				return err
+			}
+			if _, err := keeperList(filepath.Dir(dir)); err != nil {
+				return err
+			}
+			if _, err := callServer(dir, rpcRequest{Op: "release", Text: old.Build}); err != nil {
+				return err
+			}
+			for deadline := time.Now().Add(3 * time.Second); ; {
+				if _, err := callServer(dir, rpcRequest{Op: "hello"}); serverAbsent(err) {
+					break
+				}
+				if time.Now().After(deadline) {
+					return errors.New("old parser did not release its socket")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	}
+	return runSessionServerBuild(dir, build)
+}
+func withServerSocket(dir string, serve func(net.Listener) error) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
@@ -156,8 +197,14 @@ func runSessionServer(dir string) error {
 		return e
 	}
 	defer lock.Close()
-	if e = lockSessionServer(lock); e != nil {
-		return fmt.Errorf("session server already running: %w", e)
+	for deadline := time.Now().Add(300 * time.Millisecond); ; {
+		if e = lockSessionServer(lock); e == nil {
+			break
+		}
+		if filepath.Base(dir) != terminalName || time.Now().After(deadline) {
+			return fmt.Errorf("session server already running: %w", e)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	path := socketPath(dir)
 	os.Remove(path)
@@ -167,19 +214,43 @@ func runSessionServer(dir string) error {
 	}
 	defer listener.Close()
 	defer os.Remove(path)
-	os.Chmod(path, 0600)
-	notifySessionServerReady()
-	srv := &sessionServer{sessions: map[string]*session{}, dir: dir, listener: listener, started: time.Now()}
-	for {
-		conn, e := listener.Accept()
-		if e != nil {
-			return nil
-		}
-		go srv.handle(conn)
+	if err := os.Chmod(path, 0600); err != nil {
+		return err
 	}
+	return serve(listener)
+}
+func runSessionServerBuild(dir, build string) error {
+	return withServerSocket(dir, func(listener net.Listener) error {
+		srv := &sessionServer{build: build, sessions: map[string]*session{}, dir: dir, listener: listener, started: time.Now()}
+		if filepath.Base(dir) == terminalName {
+			srv.managed = true
+			ids, err := ensureKeeper(filepath.Dir(dir))
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				s, err := newSessionWithOptions(SessionOptions{managed: true, restore: true, blockID: id, serverDir: dir})
+				if err != nil {
+					return fmt.Errorf("restore %s: %w", id, err)
+				}
+				srv.sessions[id] = s
+			}
+		}
+		notifySessionServerReady()
+		for {
+			conn, e := listener.Accept()
+			if e != nil {
+				return nil
+			}
+			go srv.handle(conn)
+		}
+	})
 }
 
 type sessionServer struct {
+	managed  bool
+	build    string
+	draining bool
 	started  time.Time
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -208,7 +279,7 @@ func (srv *sessionServer) handle(conn net.Conn) {
 	}
 	response := srv.dispatch(req)
 	json.NewEncoder(conn).Encode(response)
-	if req.Op == "shutdown" && response.Error == "" {
+	if (req.Op == "shutdown" || req.Op == "release") && response.Error == "" {
 		srv.listener.Close()
 	}
 }
@@ -224,10 +295,31 @@ func (srv *sessionServer) dispatch(req rpcRequest) rpcResponse {
 		}
 		return rpcResponse{IDs: ids}
 	case "hello":
-		return rpcResponse{Version: serverProtocol, PID: os.Getpid()}
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return rpcResponse{Version: serverProtocol, PID: os.Getpid(), Build: srv.build, Managed: srv.managed, Draining: srv.draining}
+	case "release":
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		if !srv.managed || req.Text != srv.build {
+			return fail(errors.New("cannot release unmanaged or changed server"))
+		}
+		srv.draining = true
+		return rpcResponse{}
+	case "drain":
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		if req.Text == "" || req.Text != srv.build {
+			return fail(errors.New("server changed during upgrade"))
+		}
+		if !srv.draining {
+			srv.draining = true
+			go srv.retireWhenIdle()
+		}
+		return rpcResponse{}
 	case "stats":
 		stats := srv.stats()
-		return rpcResponse{Version: serverProtocol, PID: os.Getpid(), Stats: &stats}
+		return rpcResponse{Version: serverProtocol, PID: os.Getpid(), Build: srv.build, Managed: srv.managed, Stats: &stats}
 	case "layout":
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
@@ -243,19 +335,30 @@ func (srv *sessionServer) dispatch(req rpcRequest) rpcResponse {
 		b, _ := os.ReadFile(file)
 		return rpcResponse{Layout: b}
 	case "create":
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		if srv.draining {
+			return fail(errors.New("PTY server retiring; reopen the workspace to create a terminal"))
+		}
 		var token [12]byte
 		rand.Read(token[:])
 		id := hex.EncodeToString(token[:])
-		s, e := newSessionWithOptions(SessionOptions{capture: req.Capture, Directory: req.Dir, Command: req.Command, serverDir: srv.dir, blockID: id})
+		s, e := newSessionWithOptions(SessionOptions{managed: srv.managed, capture: req.Capture, Directory: req.Dir, Command: req.Command, serverDir: srv.dir, blockID: id})
 		if e != nil {
 			return fail(e)
 		}
-		srv.mu.Lock()
 		srv.sessions[id] = s
-		srv.mu.Unlock()
 		return rpcResponse{ID: id}
 	case "shutdown":
 		srv.mu.Lock()
+		srv.draining = true
+		if srv.managed {
+			srv.mu.Unlock()
+			if err := stopKeeper(filepath.Dir(srv.dir)); err != nil && !serverAbsent(err) {
+				return fail(err)
+			}
+			return rpcResponse{}
+		}
 		for _, s := range srv.sessions {
 			s.close()
 		}
@@ -401,3 +504,20 @@ func (srv *sessionServer) watch(conn net.Conn, dec *json.Decoder, s *session, sc
 
 // ControlPath keeps the UI endpoint distinct from the long-lived PTY server.
 func ControlPath(dir string) string { return strings.TrimSuffix(socketPath(dir), ".sock") + ".ui" }
+
+// Once draining, creation is forbidden. Wait for the PTYs themselves, not
+// their windows: a detached SSH connection must keep its owner alive.
+func (srv *sessionServer) retireWhenIdle() {
+	srv.mu.Lock()
+	sessions := make([]*session, 0, len(srv.sessions))
+	for _, s := range srv.sessions {
+		sessions = append(sessions, s)
+	}
+	srv.mu.Unlock()
+	for _, s := range sessions {
+		<-s.done
+	}
+	// Allow final frame delivery and collection of command output.
+	time.Sleep(2 * time.Second)
+	srv.listener.Close()
+}

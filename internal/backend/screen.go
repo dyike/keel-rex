@@ -141,6 +141,9 @@ func (s *session) clearScreen() {
 	s.mu.Lock()
 	s.images = nil
 	s.imageID++
+	if m, ok := s.master.(*keeperTerminal); ok {
+		m.input(KeeperEvent{Clear: true})
+	}
 	s.emu.WriteString("\x1b[3J\x1b[2J\x1b[H")
 	s.revision++
 	s.mu.Unlock()
